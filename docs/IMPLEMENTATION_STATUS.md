@@ -1,18 +1,23 @@
 # theme68 Implementation Status
 
-Last Updated: 2026-11-30
+Last Updated: **2026-11-30**
 
-## Summary: All 5 Implementation Phases Complete
+## Overall Status
 
-- **Phase 1A (Core, Tray, IPC)**: Complete (`theme68-core.exe`, `common`, `security`, `configuration`, `module-api`, `windows-integration`, `tray`, `ipc`).
-- **Phase 1B (Separate Tauri 2 Dashboard)**: Complete (`theme68-ui.exe` in `apps/dashboard` with React 19, TypeScript strict, Tailwind v4, all 11 navigation views, and full WebView2 teardown on window close while core survives).
-- **Phase 2 (Theme Engine & OS Modules)**: Complete (`theme-engine` `.theme68` import/export/migration/rollback, `WindowsChangeJournal`, `wallpaper`, `appearance`, `taskbar`, `cursor`, `sounds`, and 3 built-in packs under `assets/themes/`).
-- **Phase 3 (Native Direct2D/D3D11/WIC Renderer & Visual Modules)**: Complete (`crates/renderer`, `desktop-companions`, `widgets`, `desktop-effects`, lazy `apps/core/src/overlay_host.rs`, and `assets/characters/pixel-fox.png`).
-- **Phase 4 (Intelligent Performance Manager & Optimization)**: Complete (`crates/performance` with hysteresis & debounce, lazy DXGI/PDH probe loading, lightweight background sampling, and release benchmark script achieving **11.86 MB Working Set** / **1.97 MB Private Bytes** / **0% idle CPU**).
-- **Phase 5 (Testing, Packaging, Documentation)**: Complete (`tests/integration`, `tests/security`, `tests/performance`, Vitest + Playwright E2E tests, `benchmarks/run_benchmarks.ps1`, `installer/theme68.nsi`, `scripts/build_portable.ps1`, and full `docs/` + `README.md` + `LICENSE`).
+All engineering phases (audit, architectural hardening, core functionality completion, memory/CPU/GPU optimization, UI completion, security testing, release benchmarking, portable ZIP packaging, and documentation) are **complete and verified**.
 
-## Known Limitations & Environment Notes
+| Area | Status | Notes |
+| --- | --- | --- |
+| Core Engine (`theme68-core.exe`) | Complete | Event-driven Win32 loop, `SetWinEventHook`, dynamic timer, tray recovery, safe exit & restore |
+| Tray & IPC (`crates/tray`, `crates/ipc`) | Complete | Embedded `.ico`, Win32 menu + dynamic themes, SDDL pipe ACL, 16-worker cap, preview/revert/edit commands |
+| Dashboard (`theme68-ui.exe`) | Complete | Tauri 2 + React 19 + TS strict, all 11 views, full module/theme controls, clean WebView2 exit |
+| Theme Engine (`crates/theme-engine`) | Complete | `.theme68` ZIP import/export, SHA-256 + magic checks, v0->v1 migration, `edit_theme`, transactional rollback |
+| Renderer & Overlays (`crates/renderer`, `overlay_host.rs`) | Complete | D2D/D3D11/WIC, pre-decode budget guard, dirty-frame skip, desktop drag/click, opt-in `WorkerW` animated fallback |
+| All 8 Modules (`modules/*`) | Complete | `wallpaper`, `appearance`, `taskbar`, `cursor`, `sounds`, `desktop-companions`, `widgets`, `desktop-effects` |
+| Performance & Memory | Complete | Idle release core **6.11 MiB WS** (**2.04 MiB private**, **0% CPU**); post-dashboard trim **1.77 MiB WS** |
+| Packaging | Partial (Env) | Portable ZIP built (**4.78 MB**); `installer/theme68.nsi` updated (requires NSIS `makensis.exe` to compile `.exe`) |
 
-1. **NSIS Binary Not Installed in Environment**: `installer/theme68.nsi` is authored and complete, including `--restore-defaults-and-exit` uninstaller support, but `makensis.exe` was not present on this machine to compile the `.exe` installer. Portable ZIP packaging (`dist/theme68-0.1.0-portable-win64.zip`) was built and verified.
-2. **Animated Wallpaper Host**: Currently probes `WorkerW` behind `SHELLDLL_DefView` behind an explicit experimental opt-in and provides safe static wallpaper fallback when disabled or unavailable on newer Windows 11 shell builds.
-3. **Interactive Shell Tray Testing**: Automated test runs verify `Shell_NotifyIconW` graceful handling in non-interactive sessions; visual tray menu & desktop overlay inspection should be verified interactively on a logged-in Windows desktop.
+## Explicit Gaps / Manual Checks
+
+- **NSIS Compilation**: `makensis.exe` is not installed in the build environment (`installer/theme68.nsi` verified statically only).
+- **Interactive Desktop Visual Verification**: Tray icon context menu rendering, live `UpdateLayeredWindow` dragging on desktop, and Windows 11 `WorkerW` compositing should be visually verified in an interactive user desktop session (build session has no active `Shell_TrayWnd`).

@@ -1,27 +1,26 @@
 # Windows Compatibility & Feature Support Matrix
 
-`theme68` detects the true OS build via `ntdll!RtlGetVersion` (`crates/windows-integration/src/environment.rs`) and exposes detected capabilities in `EngineStateSnapshot.capabilities`.
+Verified on **Windows 11 (`10.0.26300.0`)** via `ntdll!RtlGetVersion` (`crates/windows-integration/src/environment.rs`).
 
-## Supported Features (Windows 10 1809+ & Windows 11)
+## Supported Capabilities (Windows 10 1809+ & Windows 11)
 
-| Feature | Backing Mechanism | Notes |
+| Capability | Backing Windows API | Behavior & Notes |
 | --- | --- | --- |
-| System Tray & Context Menu | `Shell_NotifyIconW`, `CreatePopupMenu`, `TrackPopupMenuEx`, `TaskbarCreated` | Recovers automatically if `explorer.exe` restarts |
-| Static & Multi-Monitor Wallpaper | `IDesktopWallpaper` COM + `SPI_SETDESKWALLPAPER` fallback | Zero continuous rendering when static |
-| Light / Dark Mode | `HKCU\...\Themes\Personalize` + `WM_SETTINGCHANGE("ImmersiveColorSet")` | Supported on Windows 10 build >= 17763 and Windows 11 |
-| Accent Color & Transparency | `HKCU\...\DWM` + `EnableTransparency` + `ColorPrevalence` | Broadcasts with `SMTO_ABORTIFHUNG` |
-| System Cursors | `HKCU\Control Panel\Cursors` + `SPI_SETCURSORS` | Asset magic validated before apply |
-| System Sound Schemes & Preview | `HKCU\AppEvents\Schemes\Apps\.Default` + `PlaySoundW` | `.wav` validated before apply/play |
-| Desktop Overlays (Widgets, Companions, Effects) | `WS_EX_LAYERED` + D2D/DirectWrite/WIC + `UpdateLayeredWindow` | Hardware D3D11 with automatic WARP fallback |
-| Per-User Startup | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | Zero UAC elevation required |
+| System Tray & Context Menu | `Shell_NotifyIconW`, `CreatePopupMenu`, `TrackPopupMenuEx`, `TaskbarCreated` | Recovers if `explorer.exe` restarts; defers cleanly if tray window is absent in headless sessions |
+| Foreground & Session Events | `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`, `WTSRegisterSessionNotification`, `RegisterPowerSettingNotification(GUID_SESSION_DISPLAY_STATUS)` | Event-driven pause on fullscreen/lock/display-off without constant background timer wakes when idle |
+| Static & Multi-Monitor Wallpaper | `IDesktopWallpaper` COM + `SPI_SETDESKWALLPAPER` fallback | Zero active renderer device allocation in static mode |
+| Light / Dark & Accent Preferences | `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, `HKCU\Software\Microsoft\Windows\DWM` + `SMTO_ABORTIFHUNG` broadcast | Supported on Windows 10 >= 17763 and Windows 11; includes Explorer desktop icon show/hide |
+| System Cursors & Sounds | `HKCU\Control Panel\Cursors` + `SPI_SETCURSORS`; `HKCU\AppEvents\Schemes\Apps\.Default` + `PlaySoundW` | Validates `.cur`/`.ani`/`.wav` headers and records journal baselines before applying |
+| Desktop Overlays (Widgets, Companions, Effects) | `WS_EX_LAYERED` + D3D11 (WARP fallback) + Direct2D 1.1 + DirectWrite + WIC + `UpdateLayeredWindow` | Supports direct desktop mouse dragging (`!click_through`), grid snapping, and dirty-frame skipping |
+| User Startup Integration | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | Standard user scope; zero UAC elevation |
 
-## Experimental & Unsupported Features
+## Experimental & Unsupported Integrations
 
-- **Animated Wallpaper Hosting (`WallpaperMode::AnimatedExperimental`)**:
-  - Isolated behind `general.enable_experimental_features = true`.
-  - Probes `Progman` (`0x052C`) / `WorkerW` behind `SHELLDLL_DefView` (`crates/renderer/src/workerw.rs`).
-  - On Windows 11 24H2+/Build 26xxx or headless sessions where `WorkerW` hierarchy differs or experimental features are disabled, `theme68` falls back safely to static wallpaper rather than forcing fragile window hacks.
-- **Custom Taskbar Blur / Acrylic Overrides (`taskbar.experimental_blur_tint`)**:
-  - Windows 11 Build >= 26100 does not provide a supported public API to override Explorer taskbar blur/opacity arbitrarily. `theme68` supports native `EnableTransparency` and `ColorPrevalence`, explicitly flags custom blur tinting as unsupported/experimental, and **never** injects DLLs or patches `explorer.exe`.
-- **GPU Utilization Sensor**:
-  - Queries DXGI adapter name via `CreateDXGIFactory1` and 3D engine utilization via PDH (`\GPU Engine(*engtype_3D)\Utilization Percentage`). If PDH returns no counter on a given driver/VM, the dashboard reports `"Unavailable"` honestly.
+- **Experimental Animated Wallpaper (`WallpaperMode::AnimatedExperimental`)**:
+  - Disabled unless `general.enable_experimental_features = true`.
+  - Uses `probe_workerw_host()` (`Progman` `0x052C` / `WorkerW` behind `SHELLDLL_DefView`) in `crates/renderer/src/workerw.rs` and `LayeredOverlaySurface::attach_to_workerw` for D2D backdrop motion/ambient visuals, suspending automatically on battery or Gaming mode.
+  - On Windows builds or shell sessions where `WorkerW` cannot be acquired, falls back safely to static wallpaper without errors or Explorer instability.
+- **Taskbar Custom Blur / Acrylic Overrides (`taskbar.experimental_blur_tint`)**:
+  - Unsupported via stable public Win32 APIs on Windows 11 Build 26100/26300; `theme68` exposes native `EnableTransparency` and `ColorPrevalence` and refuses undocumented Explorer patching or DLL injection.
+- **GPU Adapter & 3D Utilization Sensor**:
+  - Uses DXGI (`CreateDXGIFactory1`) for adapter identification and PDH (`\GPU Engine(*engtype_3D)\Utilization Percentage`) on demand while dashboard or GPU widgets are active; reports `"Unavailable"` honestly if counters are absent.
