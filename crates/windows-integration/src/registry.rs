@@ -4,7 +4,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_BINARY, REG_DWORD, REG_EXPAND_SZ,
     REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
 };
 
@@ -263,6 +263,111 @@ pub fn hkcu_delete_value(subkey: &str, value_name: &str) -> Result<()> {
             return Err(Theme68Error::Windows(format!(
                 "RegDeleteValueW('{value_name}') failed: {:?}",
                 del
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub fn hkcu_read_binary(subkey: &str, value_name: &str) -> Result<Option<Vec<u8>>> {
+    let subkey_w = to_wide_null(subkey);
+    let value_w = to_wide_null(value_name);
+    unsafe {
+        let mut hkey = HKEY::default();
+        let status = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        );
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != ERROR_SUCCESS {
+            return Err(Theme68Error::Windows(format!(
+                "RegOpenKeyExW('{subkey}') failed: {:?}",
+                status
+            )));
+        }
+        let _guard = RegKeyGuard(hkey);
+
+        let mut size = 0u32;
+        let mut kind = REG_VALUE_TYPE::default();
+        let probe = RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        );
+        if probe == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if probe != ERROR_SUCCESS {
+            return Err(Theme68Error::Windows(format!(
+                "RegQueryValueExW('{value_name}') failed: {:?}",
+                probe
+            )));
+        }
+        let mut buf = vec![0u8; size as usize];
+        if size > 0 {
+            let read = RegQueryValueExW(
+                hkey,
+                PCWSTR(value_w.as_ptr()),
+                None,
+                Some(&mut kind),
+                Some(buf.as_mut_ptr()),
+                Some(&mut size),
+            );
+            if read != ERROR_SUCCESS {
+                return Err(Theme68Error::Windows(format!(
+                    "RegQueryValueExW('{value_name}') read failed: {:?}",
+                    read
+                )));
+            }
+            buf.truncate(size as usize);
+        }
+        Ok(Some(buf))
+    }
+}
+
+pub fn hkcu_write_binary(subkey: &str, value_name: &str, bytes: &[u8]) -> Result<()> {
+    let subkey_w = to_wide_null(subkey);
+    let value_w = to_wide_null(value_name);
+    unsafe {
+        let mut hkey = HKEY::default();
+        let status = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey_w.as_ptr()),
+            Some(0),
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if status != ERROR_SUCCESS {
+            return Err(Theme68Error::Windows(format!(
+                "RegCreateKeyExW('{subkey}') failed: {:?}",
+                status
+            )));
+        }
+        let _guard = RegKeyGuard(hkey);
+
+        let s = RegSetValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            Some(0),
+            REG_BINARY,
+            Some(bytes),
+        );
+        if s != ERROR_SUCCESS {
+            return Err(Theme68Error::Windows(format!(
+                "RegSetValueExW('{value_name}') failed: {:?}",
+                s
             )));
         }
         Ok(())

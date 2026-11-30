@@ -1,5 +1,6 @@
 use crate::registry::{
-    hkcu_delete_value, hkcu_read_dword, hkcu_read_string, hkcu_write_dword, hkcu_write_string,
+    hkcu_delete_value, hkcu_read_dword, hkcu_read_string, hkcu_write_binary, hkcu_write_dword,
+    hkcu_write_string,
 };
 use crate::to_wide_null;
 use std::path::Path;
@@ -9,11 +10,12 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_FILENAME, SND_NODEFAULT};
 use windows::Win32::UI::WindowsAndMessaging::{
     SendMessageTimeoutW, SystemParametersInfoW, HWND_BROADCAST, SMTO_ABORTIFHUNG, SPIF_SENDCHANGE,
-    SPIF_UPDATEINIFILE, SPI_SETCURSORS, WM_SETTINGCHANGE,
+    SPI_SETCURSORS, WM_SETTINGCHANGE,
 };
 
 pub const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 pub const DWM_KEY: &str = r"Software\Microsoft\Windows\DWM";
+pub const EXPLORER_ACCENT_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
 pub const CURSORS_KEY: &str = r"Control Panel\Cursors";
 pub const DESKTOP_ICONS_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
@@ -75,11 +77,15 @@ pub fn set_light_dark_and_transparency(
     Ok(())
 }
 
-/// Sets DWM accent color from `#RRGGBB` hex (converted to Win32 `0xFFBBGGRR`).
+/// Sets DWM and Explorer Shell accent colors from `#RRGGBB` hex (`AccentPalette`, `StartColorMenu`, `AccentColorMenu`, `DWM`).
 pub fn set_accent_color_hex(hex: &str) -> Result<()> {
     let (abgr, argb) = theme68_common::accent_dwords(hex)?;
+    let (menu_abgr, start_abgr, palette) = theme68_common::explorer_accent_values(hex)?;
     hkcu_write_dword(DWM_KEY, "AccentColor", abgr)?;
     hkcu_write_dword(DWM_KEY, "ColorizationColor", argb)?;
+    hkcu_write_dword(EXPLORER_ACCENT_KEY, "AccentColorMenu", menu_abgr)?;
+    hkcu_write_dword(EXPLORER_ACCENT_KEY, "StartColorMenu", start_abgr)?;
+    hkcu_write_binary(EXPLORER_ACCENT_KEY, "AccentPalette", &palette)?;
     broadcast_setting_change("ImmersiveColorSet");
     Ok(())
 }
@@ -125,13 +131,9 @@ pub fn write_cursor_role(role_name: &str, value: Option<&str>) -> Result<()> {
 
 pub fn reload_system_cursors() -> Result<()> {
     unsafe {
-        SystemParametersInfoW(
-            SPI_SETCURSORS,
-            0,
-            None,
-            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
-        )
-        .map_err(|e| Theme68Error::Windows(format!("SPI_SETCURSORS failed: {e}")))
+        // NOTE: SPI_SETCURSORS rejects SPIF_UPDATEINIFILE on Windows 11; use SPIF_SENDCHANGE only.
+        SystemParametersInfoW(SPI_SETCURSORS, 0, None, SPIF_SENDCHANGE)
+            .map_err(|e| Theme68Error::Windows(format!("SPI_SETCURSORS failed: {e}")))
     }
 }
 

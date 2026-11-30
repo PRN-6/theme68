@@ -19,6 +19,15 @@ pub trait WindowsSettingsBackend: Send + Sync {
     fn get_dwm_accent_color(&self) -> Result<Option<u32>>;
     fn get_dwm_colorization_color(&self) -> Result<Option<u32>>;
     fn get_desktop_icon_hidden(&self) -> Result<Option<u32>>;
+    fn get_explorer_accent_menu(&self) -> Result<Option<u32>> {
+        Ok(None)
+    }
+    fn get_explorer_start_color_menu(&self) -> Result<Option<u32>> {
+        Ok(None)
+    }
+    fn get_explorer_accent_palette(&self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
 
     fn set_appearance_values(
         &self,
@@ -31,6 +40,14 @@ pub trait WindowsSettingsBackend: Send + Sync {
     ) -> Result<()>;
 
     fn restore_raw_dword(&self, key: &str, value_name: &str, value: Option<u32>) -> Result<()>;
+    fn restore_raw_binary(
+        &self,
+        _key: &str,
+        _value_name: &str,
+        _value: Option<&[u8]>,
+    ) -> Result<()> {
+        Ok(())
+    }
 
     fn get_cursor_role(&self, role: &str) -> Result<Option<String>>;
     fn set_cursor_roles(&self, roles: &[(&str, Option<&str>)]) -> Result<()>;
@@ -50,6 +67,8 @@ pub struct WindowsChangeJournal {
     pub cursor_roles: BTreeMap<String, Option<String>>,
     pub sound_events: BTreeMap<String, Option<String>>,
     #[serde(default)]
+    pub accent_palette: Option<Option<Vec<u8>>>,
+    #[serde(default)]
     expected_wallpaper: Option<String>,
     #[serde(default)]
     expected_dwords: BTreeMap<String, u32>,
@@ -57,6 +76,8 @@ pub struct WindowsChangeJournal {
     expected_cursors: BTreeMap<String, String>,
     #[serde(default)]
     expected_sounds: BTreeMap<String, String>,
+    #[serde(default)]
+    expected_accent_palette: Option<Vec<u8>>,
     pub last_modified_unix_ms: Option<u64>,
 }
 
@@ -82,6 +103,7 @@ impl WindowsChangeJournal {
 
     pub fn summary(&self) -> WindowsJournalSummary {
         let tracked = usize::from(self.wallpaper.is_some())
+            + usize::from(self.accent_palette.is_some())
             + self.dwords.len()
             + self.cursor_roles.len()
             + self.sound_events.len();
@@ -90,6 +112,24 @@ impl WindowsChangeJournal {
             last_modified_unix_ms: self.last_modified_unix_ms,
             has_restore_point: tracked > 0,
         }
+    }
+
+    pub fn record_accent_palette_baseline(
+        &mut self,
+        applied: &[u8],
+        backend: &dyn WindowsSettingsBackend,
+    ) -> Result<()> {
+        let current = backend.get_explorer_accent_palette()?;
+        if self.accent_palette.is_none()
+            || self
+                .expected_accent_palette
+                .as_ref()
+                .is_some_and(|p| Some(p) != current.as_ref())
+        {
+            self.accent_palette = Some(current);
+        }
+        self.expected_accent_palette = Some(applied.to_vec());
+        Ok(())
     }
 
     pub fn record_wallpaper_baseline(
@@ -249,6 +289,19 @@ impl WindowsChangeJournal {
         if cursor_changed {
             backend.reload_cursors()?;
         }
+        if !skip_existing_from.is_some_and(|b| b.accent_palette.is_some()) {
+            if let (Some(orig), Some(expected)) =
+                (&self.accent_palette, &self.expected_accent_palette)
+            {
+                if backend.get_explorer_accent_palette()?.as_ref() == Some(expected) {
+                    backend.restore_raw_binary(
+                        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent",
+                        "AccentPalette",
+                        orig.as_deref(),
+                    )?;
+                }
+            }
+        }
         for (event, orig) in &self.sound_events {
             if skip_existing_from.is_some_and(|b| b.sound_events.contains_key(event)) {
                 continue;
@@ -281,6 +334,12 @@ fn read_journal_dword(backend: &dyn WindowsSettingsBackend, id: &str) -> Result<
         r"Software\Microsoft\Windows\DWM|ColorizationColor" => backend.get_dwm_colorization_color(),
         r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel|{59031a47-3f72-44a7-89c5-5595fe6b30ee}" => {
             backend.get_desktop_icon_hidden()
+        }
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent|AccentColorMenu" => {
+            backend.get_explorer_accent_menu()
+        }
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent|StartColorMenu" => {
+            backend.get_explorer_start_color_menu()
         }
         _ => Ok(None),
     }
@@ -349,6 +408,27 @@ impl WindowsSettingsBackend for LiveWindowsBackend {
         )
     }
 
+    fn get_explorer_accent_menu(&self) -> Result<Option<u32>> {
+        theme68_windows_integration::hkcu_read_dword(
+            theme68_windows_integration::EXPLORER_ACCENT_KEY,
+            "AccentColorMenu",
+        )
+    }
+
+    fn get_explorer_start_color_menu(&self) -> Result<Option<u32>> {
+        theme68_windows_integration::hkcu_read_dword(
+            theme68_windows_integration::EXPLORER_ACCENT_KEY,
+            "StartColorMenu",
+        )
+    }
+
+    fn get_explorer_accent_palette(&self) -> Result<Option<Vec<u8>>> {
+        theme68_windows_integration::hkcu_read_binary(
+            theme68_windows_integration::EXPLORER_ACCENT_KEY,
+            "AccentPalette",
+        )
+    }
+
     fn set_appearance_values(
         &self,
         apps_light: Option<bool>,
@@ -382,6 +462,15 @@ impl WindowsSettingsBackend for LiveWindowsBackend {
     fn restore_raw_dword(&self, key: &str, value_name: &str, value: Option<u32>) -> Result<()> {
         match value {
             Some(v) => theme68_windows_integration::hkcu_write_dword(key, value_name, v)?,
+            None => theme68_windows_integration::hkcu_delete_value(key, value_name)?,
+        }
+        theme68_windows_integration::broadcast_setting_change("ImmersiveColorSet");
+        Ok(())
+    }
+
+    fn restore_raw_binary(&self, key: &str, value_name: &str, value: Option<&[u8]>) -> Result<()> {
+        match value {
+            Some(bytes) => theme68_windows_integration::hkcu_write_binary(key, value_name, bytes)?,
             None => theme68_windows_integration::hkcu_delete_value(key, value_name)?,
         }
         theme68_windows_integration::broadcast_setting_change("ImmersiveColorSet");

@@ -78,6 +78,7 @@ impl CustomizationModule for AppearanceModule {
             }
             if let Some(hex) = &app.accent_color_hex {
                 let (abgr, argb) = theme68_common::accent_dwords(hex)?;
+                let (menu_abgr, start_abgr, palette) = theme68_common::explorer_accent_values(hex)?;
                 j.record_dword_baseline(
                     r"Software\Microsoft\Windows\DWM|AccentColor",
                     abgr,
@@ -88,6 +89,17 @@ impl CustomizationModule for AppearanceModule {
                     argb,
                     || self.backend.get_dwm_colorization_color(),
                 )?;
+                j.record_dword_baseline(
+                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent|AccentColorMenu",
+                    menu_abgr,
+                    || self.backend.get_explorer_accent_menu(),
+                )?;
+                j.record_dword_baseline(
+                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent|StartColorMenu",
+                    start_abgr,
+                    || self.backend.get_explorer_start_color_menu(),
+                )?;
+                j.record_accent_palette_baseline(&palette, self.backend.as_ref())?;
             }
             if let Some(value) = app.show_desktop_icons {
                 j.record_dword_baseline(

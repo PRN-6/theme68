@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$ReleaseDir = "$PSScriptRoot\..\target\release",
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\theme68",
     [switch]$NoDesktopShortcut,
@@ -102,7 +102,7 @@ $sizeKb = [int]([math]::Round(
     ((Get-ChildItem -LiteralPath $resolvedInstall -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1KB)
 ))
 New-Item -Path $uninstallKey -Force | Out-Null
-New-ItemProperty -Path $uninstallKey -Name "DisplayName" -Value "theme68 — Windows Personalization Engine" -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $uninstallKey -Name "DisplayName" -Value "theme68 - Windows Personalization Engine" -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value "0.1.0" -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallKey -Name "Publisher" -Value "theme68 Contributors" -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallKey -Name "URLInfoAbout" -Value "https://github.com/PRN-6/theme68" -PropertyType String -Force | Out-Null
