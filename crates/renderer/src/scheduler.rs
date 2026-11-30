@@ -23,10 +23,10 @@ impl AdaptiveFrameScheduler {
     }
 
     pub fn set_paused(&mut self, paused: bool) {
-        self.paused = paused;
-        if !paused {
+        if self.paused && !paused {
             self.dirty = true;
         }
+        self.paused = paused;
     }
 
     pub fn set_target_fps(&mut self, fps: u32) {
@@ -90,6 +90,23 @@ impl AdaptiveFrameScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_state_updates_respect_frame_budget() {
+        let mut scheduler = AdaptiveFrameScheduler::new(30);
+        let start = Instant::now();
+        let mut frames = 0;
+        for ms in 0..1000 {
+            let now = start + Duration::from_millis(ms);
+            scheduler.set_paused(false);
+            scheduler.set_target_fps(30);
+            if scheduler.next_wait(now) == Some(Duration::ZERO) {
+                scheduler.record_frame_presented(now);
+                frames += 1;
+            }
+        }
+        assert_eq!(frames, 30);
+    }
 
     #[test]
     fn stops_completely_when_paused_or_zero_fps() {

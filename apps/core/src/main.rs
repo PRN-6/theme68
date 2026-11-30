@@ -100,18 +100,19 @@ fn run() -> theme68_common::Result<()> {
     paths.ensure_dirs()?;
     init_logging(&paths);
 
-    if opts.restore_defaults_and_exit {
-        let mut rt = engine::CoreRuntime::initialize(paths)?;
-        rt.restore_windows_defaults()?;
-        rt.shutdown();
-        return Ok(());
-    }
-
-    let sid_suffix = current_user_sid_string().unwrap_or_else(|_| "user".to_string());
+    let sid_suffix = current_user_sid_string()?;
     let mutex_name = format!("Local\\theme68-core-{sid_suffix}");
     let Some(_instance_guard) = SingleInstanceGuard::try_acquire(&mutex_name)? else {
         tracing::info!("Another theme68-core instance is already running.");
-        if opts.open_dashboard {
+        if opts.restore_defaults_and_exit {
+            let reply = NamedPipeClient::default_for_current_user()?
+                .send(&IpcRequest::new(1, IpcCommand::RestoreWindowsDefaults))?;
+            if !reply.ok {
+                return Err(theme68_common::Theme68Error::Ipc(
+                    reply.error.unwrap_or_else(|| "restore failed".into()),
+                ));
+            }
+        } else if opts.open_dashboard {
             if let Ok(client) = NamedPipeClient::default_for_current_user() {
                 let _ = client.send(&IpcRequest::new(
                     1,
@@ -122,11 +123,18 @@ fn run() -> theme68_common::Result<()> {
         return Ok(());
     };
 
+    if opts.restore_defaults_and_exit {
+        let mut rt = engine::CoreRuntime::initialize(paths)?;
+        return rt.restore_windows_defaults();
+    }
+
     if let Ok(true) = repair_invalid_startup_entry() {
         tracing::warn!("Cleaned up stale Windows startup registry entry.");
     }
 
-    let runtime = Arc::new(Mutex::new(engine::CoreRuntime::initialize(paths)?));
+    let mut runtime = engine::CoreRuntime::initialize(paths)?;
+    runtime.sync_modules();
+    let runtime = Arc::new(Mutex::new(runtime));
 
     let pipe_name = default_pipe_name()?;
     let ipc_runtime = Arc::clone(&runtime);

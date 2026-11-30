@@ -1,6 +1,8 @@
 use crate::protocol::{decode_frame, encode_frame, IpcRequest, IpcResponse};
 use std::io::{Read, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use theme68_common::{Result, Theme68Error, MAX_IPC_MESSAGE_BYTES};
@@ -13,8 +15,9 @@ use windows::Win32::Foundation::{
     INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
-    FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE,
+    OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
@@ -55,16 +58,18 @@ impl NamedPipeServer {
         let shutdown_clone = Arc::clone(&shutdown);
         let name_clone = pipe_name.clone();
 
-        // Verify DACL construction eagerly so errors surface synchronously.
-        let _dacl_check = PipeSecurityDescriptor::for_current_user()?;
+        let (ready, bound) = mpsc::sync_channel(1);
 
         let accept_thread = thread::Builder::new()
             .name("theme68-ipc-server".to_string())
             .spawn(move || {
-                run_server_loop(&name_clone, shutdown_clone, handler);
+                run_server_loop(&name_clone, shutdown_clone, handler, ready);
             })
             .map_err(|e| Theme68Error::Ipc(format!("failed to spawn IPC thread: {e}")))?;
 
+        bound
+            .recv()
+            .map_err(|_| Theme68Error::Ipc("listener exited during startup".into()))??;
         Ok(Self {
             pipe_name,
             shutdown,
@@ -78,11 +83,13 @@ impl NamedPipeServer {
 
     /// Signals the IPC server to stop accepting connections and waits for the listener thread.
     pub fn stop(&mut self) {
-        if !self.shutdown.swap(true, Ordering::SeqCst) {
-            // Wake blocking ConnectNamedPipe cleanly by opening and closing a local client handle.
-            let _ = wake_pipe_listener(&self.pipe_name);
-        }
+        self.shutdown.store(true, Ordering::Release);
         if let Some(handle) = self.accept_thread.take() {
+            // Accept can enter ConnectNamedPipe between a stop check and our wake.
+            while !handle.is_finished() {
+                let _ = wake_pipe_listener(&self.pipe_name);
+                thread::sleep(std::time::Duration::from_millis(2));
+            }
             let _ = handle.join();
         }
     }
@@ -94,22 +101,32 @@ impl Drop for NamedPipeServer {
     }
 }
 
-fn run_server_loop(pipe_name: &str, shutdown: Arc<AtomicBool>, handler: RequestHandler) {
+fn run_server_loop(
+    pipe_name: &str,
+    shutdown: Arc<AtomicBool>,
+    handler: RequestHandler,
+    ready: mpsc::SyncSender<Result<()>>,
+) {
     let security = match PipeSecurityDescriptor::for_current_user() {
         Ok(sd) => sd,
         Err(err) => {
-            error!("IPC server could not build user DACL: {err}");
+            let _ = ready.send(Err(err));
             return;
         }
     };
     let pipe_wide = to_wide_null(pipe_name);
 
+    let mut ready = Some(ready);
     while !shutdown.load(Ordering::SeqCst) {
         let sa = security.as_security_attributes();
         let pipe = unsafe {
             CreateNamedPipeW(
                 PCWSTR(pipe_wide.as_ptr()),
-                PIPE_ACCESS_DUPLEX,
+                if ready.is_some() {
+                    PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+                } else {
+                    PIPE_ACCESS_DUPLEX
+                },
                 PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                 16,
                 PIPE_BUFFER_BYTES,
@@ -120,11 +137,21 @@ fn run_server_loop(pipe_name: &str, shutdown: Arc<AtomicBool>, handler: RequestH
         };
 
         if pipe == INVALID_HANDLE_VALUE {
+            if let Some(sender) = ready.take() {
+                let _ = sender.send(Err(Theme68Error::Ipc(format!(
+                    "could not bind pipe: {}",
+                    std::io::Error::last_os_error()
+                ))));
+                return;
+            }
             error!("CreateNamedPipeW failed: {:?}", unsafe { GetLastError() });
             thread::sleep(std::time::Duration::from_millis(100));
             continue;
         }
 
+        if let Some(sender) = ready.take() {
+            let _ = sender.send(Ok(()));
+        }
         let connected = unsafe {
             match ConnectNamedPipe(pipe, None) {
                 Ok(()) => true,
@@ -148,19 +175,20 @@ fn run_server_loop(pipe_name: &str, shutdown: Arc<AtomicBool>, handler: RequestH
         }
 
         let handler_ref = Arc::clone(&handler);
-        let pipe_raw = pipe.0 as usize;
-        thread::Builder::new()
+        // Moving an owned handle into the closure also closes it if spawn fails.
+        let owned = unsafe { OwnedHandle::from_raw_handle(pipe.0) };
+        if let Err(err) = thread::Builder::new()
             .name("theme68-ipc-conn".to_string())
-            .spawn(move || {
-                let handle = HANDLE(pipe_raw as *mut core::ffi::c_void);
-                handle_client_connection(handle, &handler_ref);
-            })
-            .ok();
+            .spawn(move || handle_client_connection(owned, &handler_ref))
+        {
+            error!("could not start IPC worker: {err}");
+        }
     }
 }
 
-fn handle_client_connection(pipe: HANDLE, handler: &RequestHandler) {
-    let mut stream = PipeHandleStream(pipe);
+fn handle_client_connection(owned: OwnedHandle, handler: &RequestHandler) {
+    let pipe = HANDLE(owned.as_raw_handle());
+    let mut stream = std::fs::File::from(owned);
     let response = match read_framed_bytes(&mut stream) {
         Ok(body) => match decode_frame::<IpcRequest>(&body) {
             Ok(req) => match req.validate() {
@@ -186,7 +214,6 @@ fn handle_client_connection(pipe: HANDLE, handler: &RequestHandler) {
 
     if let Ok(encoded) = encode_frame(&response) {
         let _ = stream.write_all(&encoded);
-        let _ = stream.flush();
     }
 
     unsafe {
@@ -374,7 +401,11 @@ mod tests {
         });
 
         let mut server = NamedPipeServer::start(pipe.clone(), handler).unwrap();
-        thread::sleep(std::time::Duration::from_millis(40));
+        assert!(NamedPipeServer::start(
+            pipe.clone(),
+            Arc::new(|req| IpcResponse::err(req.request_id, "unexpected listener"))
+        )
+        .is_err());
 
         let client = NamedPipeClient::new(pipe);
         let resp = client.send(&IpcRequest::new(42, IpcCommand::Ping)).unwrap();

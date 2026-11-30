@@ -57,10 +57,12 @@ impl CustomizationModule for TaskbarModule {
             let mut j = self.journal.lock().unwrap();
             j.record_dword_baseline(
                 r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|EnableTransparency",
+                u32::from(tb.enable_transparency),
                 || self.backend.get_enable_transparency(),
             )?;
             j.record_dword_baseline(
                 r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|ColorPrevalence",
+                u32::from(tb.color_prevalence),
                 || self.backend.get_color_prevalence(),
             )?;
             j.save(&self.journal_path)?;

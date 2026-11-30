@@ -1,7 +1,35 @@
 #[cfg(windows)]
 mod windows_core_tests {
+    use std::ops::{Deref, DerefMut};
     use std::path::PathBuf;
-    use std::process::Command;
+    use std::process::{Child, Command};
+
+    struct TestChild(Child);
+    impl Deref for TestChild {
+        type Target = Child;
+        fn deref(&self) -> &Child {
+            &self.0
+        }
+    }
+    impl DerefMut for TestChild {
+        fn deref_mut(&mut self) -> &mut Child {
+            &mut self.0
+        }
+    }
+    impl Drop for TestChild {
+        fn drop(&mut self) {
+            if matches!(self.0.try_wait(), Ok(None)) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+    struct TestProfile(PathBuf);
+    impl Drop for TestProfile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     use std::thread;
     use std::time::{Duration, Instant};
     use theme68_ipc::{IpcCommand, IpcPayload, IpcRequest, NamedPipeClient};
@@ -26,16 +54,35 @@ mod windows_core_tests {
             );
         }
 
-        let mut primary = Command::new(&core_exe)
-            .spawn()
-            .expect("failed to launch theme68-core.exe");
-
+        let profile = TestProfile(std::env::temp_dir().join(format!(
+                "theme68-lifecycle-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            )));
+        std::fs::create_dir(&profile.0).unwrap();
         let client = NamedPipeClient::default_for_current_user().unwrap();
+        assert!(
+            client.send(&IpcRequest::new(0, IpcCommand::Ping)).is_err(),
+            "exit the existing core before running the lifecycle test"
+        );
+        let mut primary = TestChild(
+            Command::new(&core_exe)
+                .env("LOCALAPPDATA", &profile.0)
+                .spawn()
+                .expect("failed to launch theme68-core.exe"),
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         let pong = loop {
             if let Ok(resp) = client.send(&IpcRequest::new(1, IpcCommand::Ping)) {
                 break resp;
             }
+            assert!(
+                primary.try_wait().unwrap().is_none(),
+                "core exited before IPC became ready"
+            );
             assert!(
                 Instant::now() < deadline,
                 "timed out waiting for theme68-core IPC pipe"
@@ -51,6 +98,7 @@ mod windows_core_tests {
 
         // Launch duplicate instance: must exit cleanly due to single-instance mutex.
         let duplicate = Command::new(&core_exe)
+            .env("LOCALAPPDATA", &profile.0)
             .output()
             .expect("failed to spawn duplicate instance check");
         assert!(duplicate.status.success());
@@ -72,10 +120,13 @@ mod windows_core_tests {
 
         // Launch separate Tauri dashboard process and verify it terminates while core survives.
         if ui_exe.exists() {
-            let mut ui = Command::new(&ui_exe)
-                .args(["--smoke-exit-ms", "800"])
-                .spawn()
-                .expect("failed to launch theme68-ui.exe");
+            let mut ui = TestChild(
+                Command::new(&ui_exe)
+                    .env("LOCALAPPDATA", &profile.0)
+                    .args(["--smoke-exit-ms", "800"])
+                    .spawn()
+                    .expect("failed to launch theme68-ui.exe"),
+            );
 
             let ui_deadline = Instant::now() + Duration::from_secs(12);
             loop {

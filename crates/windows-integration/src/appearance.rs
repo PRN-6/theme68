@@ -77,8 +77,7 @@ pub fn set_light_dark_and_transparency(
 
 /// Sets DWM accent color from `#RRGGBB` hex (converted to Win32 `0xFFBBGGRR`).
 pub fn set_accent_color_hex(hex: &str) -> Result<()> {
-    let abgr = parse_rgb_hex_to_abgr(hex)?;
-    let argb = parse_rgb_hex_to_argb(hex)?;
+    let (abgr, argb) = theme68_common::accent_dwords(hex)?;
     hkcu_write_dword(DWM_KEY, "AccentColor", abgr)?;
     hkcu_write_dword(DWM_KEY, "ColorizationColor", argb)?;
     broadcast_setting_change("ImmersiveColorSet");
@@ -191,40 +190,5 @@ pub fn broadcast_setting_change(section: &str) {
             250,
             Some(&mut _result),
         );
-    }
-}
-
-fn parse_rgb_hex_to_abgr(hex: &str) -> Result<u32> {
-    let (r, g, b) = parse_rgb_components(hex)?;
-    Ok(0xFF00_0000 | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32))
-}
-
-fn parse_rgb_hex_to_argb(hex: &str) -> Result<u32> {
-    let (r, g, b) = parse_rgb_components(hex)?;
-    Ok(0xC400_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
-}
-
-fn parse_rgb_components(hex: &str) -> Result<(u8, u8, u8)> {
-    let cleaned = hex.trim().trim_start_matches('#');
-    if cleaned.len() != 6 || !cleaned.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(Theme68Error::Validation(format!(
-            "accent color '{hex}' must be #RRGGBB"
-        )));
-    }
-    let r = u8::from_str_radix(&cleaned[0..2], 16).unwrap();
-    let g = u8::from_str_radix(&cleaned[2..4], 16).unwrap();
-    let b = u8::from_str_radix(&cleaned[4..6], 16).unwrap();
-    Ok((r, g, b))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_accent_color_formats() {
-        assert_eq!(parse_rgb_hex_to_abgr("#4CC2FF").unwrap(), 0xFFFF_C24C);
-        assert_eq!(parse_rgb_hex_to_argb("#4CC2FF").unwrap(), 0xC44C_C2FF);
-        assert!(parse_rgb_hex_to_abgr("bad").is_err());
     }
 }

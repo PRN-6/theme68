@@ -1,17 +1,16 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use theme68_common::{Result, Theme68Error};
 use theme68_security::{validate_asset_bytes, AssetKind};
-use theme68_windows_integration::to_wide_null;
+use theme68_windows_integration::{to_wide_null, ComApartmentGuard};
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder, IWICFormatConverter,
     IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut,
     WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
 /// Decoded 32bpp premultiplied BGRA bitmap stored in CPU memory for D2D/WIC upload.
 #[derive(Debug, Clone)]
@@ -67,15 +66,8 @@ impl TextureCache {
             return Ok(&self.entries.get(path).unwrap().image);
         }
 
-        let decoded = decode_image_with_wic(path)?;
+        let decoded = decode_with_budget(path, self.max_bytes)?;
         let size = decoded.pixels_pbgra.len();
-        if size > self.max_bytes {
-            return Err(Theme68Error::Validation(format!(
-                "decoded image {} ({size} bytes) exceeds renderer cache budget ({})",
-                path.display(),
-                self.max_bytes
-            )));
-        }
 
         while self.used_bytes + size > self.max_bytes {
             let Some(oldest_key) = self
@@ -107,12 +99,20 @@ impl TextureCache {
 
 /// Decodes an image file via Windows Imaging Component (`IWICImagingFactory`) into `32bppPBGRA`.
 pub fn decode_image_with_wic(path: &Path) -> Result<DecodedImage> {
-    let raw_bytes = std::fs::read(path)?;
+    decode_with_budget(path, 16 * 1024 * 1024)
+}
+
+fn decode_with_budget(path: &Path, max_bytes: usize) -> Result<DecodedImage> {
+    // The signature validator uses at most the first 14 bytes for image formats.
+    let mut raw_bytes = Vec::with_capacity(16);
+    std::fs::File::open(path)?
+        .take(16)
+        .read_to_end(&mut raw_bytes)?;
     validate_asset_bytes(path, &raw_bytes, AssetKind::Image)?;
 
     let wide = to_wide_null(&path.to_string_lossy());
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _apartment = ComApartmentGuard::enter();
         let factory: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
                 .map_err(|e| Theme68Error::Windows(format!("WIC factory creation failed: {e}")))?;
@@ -136,11 +136,7 @@ pub fn decode_image_with_wic(path: &Path) -> Result<DecodedImage> {
             .GetSize(&mut width, &mut height)
             .map_err(|e| Theme68Error::Windows(format!("WIC GetSize failed: {e}")))?;
 
-        if width == 0 || height == 0 || width > 8192 || height > 8192 {
-            return Err(Theme68Error::Security(format!(
-                "image dimensions {width}x{height} exceed safe texture bounds"
-            )));
-        }
+        let (stride, total) = texture_layout(width, height, max_bytes)?;
 
         let converter: IWICFormatConverter = factory
             .CreateFormatConverter()
@@ -157,14 +153,6 @@ pub fn decode_image_with_wic(path: &Path) -> Result<DecodedImage> {
             )
             .map_err(|e| Theme68Error::Windows(format!("WIC Initialize converter failed: {e}")))?;
 
-        let stride = width
-            .checked_mul(4)
-            .ok_or_else(|| Theme68Error::Security("image stride overflow".to_string()))?;
-        let total = stride
-            .checked_mul(height)
-            .ok_or_else(|| Theme68Error::Security("image buffer size overflow".to_string()))?
-            as usize;
-
         let mut pixels_pbgra = vec![0u8; total];
         converter
             .CopyPixels(std::ptr::null(), stride, &mut pixels_pbgra)
@@ -179,9 +167,32 @@ pub fn decode_image_with_wic(path: &Path) -> Result<DecodedImage> {
     }
 }
 
+fn texture_layout(width: u32, height: u32, budget: usize) -> Result<(u32, usize)> {
+    if width == 0 || height == 0 || width > 8192 || height > 8192 {
+        return Err(Theme68Error::Security(format!(
+            "unsupported texture dimensions {width}x{height}"
+        )));
+    }
+    let stride = width * 4;
+    let total = (stride * height) as usize;
+    if total > budget {
+        return Err(Theme68Error::Validation(format!(
+            "texture needs {total} bytes, budget is {budget}"
+        )));
+    }
+    Ok((stride, total))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texture_layout_enforces_the_decode_budget() {
+        assert_eq!(texture_layout(32, 16, 2048).unwrap(), (128, 2048));
+        assert!(texture_layout(32, 16, 2047).is_err());
+        assert!(texture_layout(0, 16, usize::MAX).is_err());
+    }
 
     #[test]
     fn decodes_png_via_wic_and_bounds_cache() {

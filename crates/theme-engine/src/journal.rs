@@ -49,15 +49,24 @@ pub struct WindowsChangeJournal {
     pub dwords: BTreeMap<String, Option<u32>>,
     pub cursor_roles: BTreeMap<String, Option<String>>,
     pub sound_events: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    expected_wallpaper: Option<String>,
+    #[serde(default)]
+    expected_dwords: BTreeMap<String, u32>,
+    #[serde(default)]
+    expected_cursors: BTreeMap<String, String>,
+    #[serde(default)]
+    expected_sounds: BTreeMap<String, String>,
     pub last_modified_unix_ms: Option<u64>,
 }
 
 impl WindowsChangeJournal {
-    pub fn load_or_default(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Self>(&s).ok())
-            .unwrap_or_default()
+    pub fn load(path: &Path) -> Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(err.into()),
+        }
     }
 
     pub fn save(&mut self, path: &Path) -> Result<()> {
@@ -85,46 +94,78 @@ impl WindowsChangeJournal {
 
     pub fn record_wallpaper_baseline(
         &mut self,
+        applied: Option<&Path>,
         backend: &dyn WindowsSettingsBackend,
     ) -> Result<()> {
-        if self.wallpaper.is_none() {
-            self.wallpaper = Some(backend.get_wallpaper()?);
+        let current = backend.get_wallpaper()?;
+        if self.wallpaper.is_none()
+            || self
+                .expected_wallpaper
+                .as_ref()
+                .is_some_and(|p| Some(p) != current.as_ref())
+        {
+            self.wallpaper = Some(current);
         }
+        self.expected_wallpaper = applied.map(|p| p.to_string_lossy().into_owned());
         Ok(())
     }
 
     pub fn record_dword_baseline(
         &mut self,
         id: &str,
+        expected: u32,
         reader: impl FnOnce() -> Result<Option<u32>>,
     ) -> Result<()> {
-        if !self.dwords.contains_key(id) {
-            self.dwords.insert(id.to_string(), reader()?);
+        let current = reader()?;
+        if !self.dwords.contains_key(id)
+            || self
+                .expected_dwords
+                .get(id)
+                .is_some_and(|v| Some(*v) != current)
+        {
+            self.dwords.insert(id.to_string(), current);
         }
+        self.expected_dwords.insert(id.to_string(), expected);
         Ok(())
     }
 
     pub fn record_cursor_baseline(
         &mut self,
         role: &str,
+        applied: &str,
         backend: &dyn WindowsSettingsBackend,
     ) -> Result<()> {
-        if !self.cursor_roles.contains_key(role) {
-            self.cursor_roles
-                .insert(role.to_string(), backend.get_cursor_role(role)?);
+        let current = backend.get_cursor_role(role)?;
+        if !self.cursor_roles.contains_key(role)
+            || self
+                .expected_cursors
+                .get(role)
+                .is_some_and(|v| Some(v) != current.as_ref())
+        {
+            self.cursor_roles.insert(role.to_string(), current);
         }
+        self.expected_cursors
+            .insert(role.to_string(), applied.to_string());
         Ok(())
     }
 
     pub fn record_sound_baseline(
         &mut self,
         event: &str,
+        applied: &str,
         backend: &dyn WindowsSettingsBackend,
     ) -> Result<()> {
-        if !self.sound_events.contains_key(event) {
-            self.sound_events
-                .insert(event.to_string(), backend.get_sound_event(event)?);
+        let current = backend.get_sound_event(event)?;
+        if !self.sound_events.contains_key(event)
+            || self
+                .expected_sounds
+                .get(event)
+                .is_some_and(|v| Some(v) != current.as_ref())
+        {
+            self.sound_events.insert(event.to_string(), current);
         }
+        self.expected_sounds
+            .insert(event.to_string(), applied.to_string());
         Ok(())
     }
 
@@ -134,32 +175,74 @@ impl WindowsChangeJournal {
         backend: &dyn WindowsSettingsBackend,
         journal_path: &Path,
     ) -> Result<()> {
-        if let Some(Some(wp)) = &self.wallpaper {
+        // Keep legacy and externally changed values available for manual recovery.
+        // No write is safe for an old entry that lacks an expected value.
+        if self.summary().has_restore_point {
+            write_atomic(
+                &journal_path.with_extension("before-restore.json"),
+                &serde_json::to_vec_pretty(self)?,
+            )?;
+        }
+        if let (Some(Some(wp)), Some(expected)) = (&self.wallpaper, &self.expected_wallpaper) {
             let p = PathBuf::from(wp);
-            if p.exists() {
+            if backend.get_wallpaper()?.as_ref() == Some(expected) && p.exists() {
                 backend.set_wallpaper(&p, WallpaperFitMode::Fill)?;
             }
         }
-
         for (id, orig) in &self.dwords {
-            if let Some((key, value_name)) = id.split_once('|') {
-                backend.restore_raw_dword(key, value_name, *orig)?;
+            let Some(expected) = self.expected_dwords.get(id) else {
+                continue;
+            };
+            let current = match id.as_str() {
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|AppsUseLightTheme" => {
+                    backend.get_apps_light_theme()?
+                }
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|SystemUsesLightTheme" => {
+                    backend.get_system_light_theme()?
+                }
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|EnableTransparency" => {
+                    backend.get_enable_transparency()?
+                }
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|ColorPrevalence" => {
+                    backend.get_color_prevalence()?
+                }
+                r"Software\Microsoft\Windows\DWM|AccentColor" => backend.get_dwm_accent_color()?,
+                r"Software\Microsoft\Windows\DWM|ColorizationColor" => {
+                    backend.get_dwm_colorization_color()?
+                }
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel|{59031a47-3f72-44a7-89c5-5595fe6b30ee}" => {
+                    backend.get_desktop_icon_hidden()?
+                }
+                _ => continue,
+            };
+            if current == Some(*expected) {
+                let (key, name) = id.split_once('|').unwrap();
+                backend.restore_raw_dword(key, name, *orig)?;
             }
         }
-
-        if !self.cursor_roles.is_empty() {
-            for (role, orig) in &self.cursor_roles {
-                backend.restore_cursor_role(role, orig.as_deref())?;
+        let mut cursor_changed = false;
+        for (role, orig) in &self.cursor_roles {
+            if let Some(expected) = self.expected_cursors.get(role) {
+                if backend.get_cursor_role(role)?.as_ref() == Some(expected) {
+                    backend.restore_cursor_role(role, orig.as_deref())?;
+                    cursor_changed = true;
+                }
             }
+        }
+        if cursor_changed {
             backend.reload_cursors()?;
         }
-
         for (event, orig) in &self.sound_events {
-            backend.set_sound_event(event, orig.as_deref())?;
+            if let Some(expected) = self.expected_sounds.get(event) {
+                if backend.get_sound_event(event)?.as_ref() == Some(expected) {
+                    backend.set_sound_event(event, orig.as_deref())?;
+                }
+            }
         }
 
-        *self = Self::default();
-        self.save(journal_path)?;
+        let mut cleared = Self::default();
+        cleared.save(journal_path)?;
+        *self = cleared;
         Ok(())
     }
 }
@@ -489,14 +572,20 @@ mod tests {
             .insert("Arrow".into(), "C:\\orig.cur".into());
 
         let mut journal = WindowsChangeJournal::default();
-        journal.record_wallpaper_baseline(&backend).unwrap();
-        journal.record_cursor_baseline("Arrow", &backend).unwrap();
+        journal
+            .record_wallpaper_baseline(Some(Path::new("C:\\theme1.png")), &backend)
+            .unwrap();
+        journal
+            .record_cursor_baseline("Arrow", "C:\\theme2.cur", &backend)
+            .unwrap();
 
         // Simulate applying theme 1 and theme 2; journal must retain original pre-theme68 values.
         backend
             .set_wallpaper(Path::new("C:\\theme1.png"), WallpaperFitMode::Fill)
             .unwrap();
-        journal.record_wallpaper_baseline(&backend).unwrap();
+        journal
+            .record_wallpaper_baseline(Some(Path::new("C:\\theme1.png")), &backend)
+            .unwrap();
         assert_eq!(
             journal.wallpaper.as_ref().unwrap().as_deref(),
             Some("C:\\orig.png")
@@ -505,13 +594,24 @@ mod tests {
         backend
             .set_cursor_roles(&[("Arrow", Some("C:\\theme2.cur"))])
             .unwrap();
+        journal
+            .record_sound_baseline("Test", "theme.wav", &backend)
+            .unwrap();
+        backend
+            .set_sound_event("Test", Some("external.wav"))
+            .unwrap();
         journal.save(&jpath).unwrap();
+        let mut journal = WindowsChangeJournal::load(&jpath).unwrap();
 
         // Restore defaults; note missing orig.png won't overwrite, cursor restores cleanly.
         journal.restore_all(&backend, &jpath).unwrap();
         assert_eq!(
             backend.get_cursor_role("Arrow").unwrap().as_deref(),
             Some("C:\\orig.cur")
+        );
+        assert_eq!(
+            backend.get_sound_event("Test").unwrap().as_deref(),
+            Some("external.wav")
         );
         assert!(!journal.summary().has_restore_point);
 

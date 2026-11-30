@@ -37,6 +37,8 @@ windows = { workspace = true, features = [
   "Win32_Graphics_Direct2D",
   "Win32_Graphics_Direct2D_Common",
   "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_SystemServices",
   "Win32_System_RemoteDesktop",
   "Win32_UI_WindowsAndMessaging",
 ] }

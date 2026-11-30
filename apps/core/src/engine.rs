@@ -79,9 +79,7 @@ impl CoreRuntime {
         };
 
         let journal_path = paths.journal_file();
-        let journal = Arc::new(Mutex::new(WindowsChangeJournal::load_or_default(
-            &journal_path,
-        )));
+        let journal = Arc::new(Mutex::new(WindowsChangeJournal::load(&journal_path)?));
         let windows_backend: Arc<dyn WindowsSettingsBackend> = Arc::new(LiveWindowsBackend);
         let theme_library = ThemeLibrary::new(&paths);
 
@@ -111,7 +109,7 @@ impl CoreRuntime {
             default_companion_sprite: default_companion_sprite.clone(),
         });
 
-        let mut rt = Self {
+        let rt = Self {
             paths,
             config_store,
             config: outcome.config,
@@ -139,7 +137,6 @@ impl CoreRuntime {
             main_hwnd: 0,
         };
 
-        rt.sync_modules();
         Ok(rt)
     }
 
@@ -655,12 +652,7 @@ pub fn handle_tray_action(runtime: &Arc<Mutex<CoreRuntime>>, action: TrayAction)
             rt.refresh_environment_and_metrics();
             rt.post_refresh_tray();
         }
-        TrayAction::TogglePerformanceMode => {
-            let next = if rt.config.performance.profile == PerformanceProfile::Eco {
-                PerformanceProfile::Balanced
-            } else {
-                PerformanceProfile::Eco
-            };
+        TrayAction::SetProfile(next) => {
             if let Err(err) = rt.set_profile(next) {
                 rt.last_error = Some(err.to_string());
             }

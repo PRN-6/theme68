@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use theme68_common::{write_atomic, Result, Theme68Error, MANIFEST_FILENAME};
 use theme68_security::{
-    safe_join_under, sanitize_id, validate_asset_bytes, verify_sha256, ArchiveSecurityLimits,
-    AssetKind,
+    safe_join_under, sanitize_id, validate_asset_bytes, ArchiveSecurityLimits, AssetKind,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -39,16 +38,11 @@ pub fn import_theme_archive(
         )));
     }
 
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let staging_dir = themes_dir.join(format!(".staging-{}-{nonce}", std::process::id()));
-    fs::create_dir_all(&staging_dir)?;
-
-    let cleanup = StagingCleanup(staging_dir.clone());
+    let staging = new_staging(themes_dir)?;
+    let staging_dir = staging.path();
     let mut total_uncompressed: u64 = 0;
-    let mut extracted_files: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut extracted_files = HashMap::new();
+    let mut manifest = None;
 
     for i in 0..archive.len() {
         let mut entry = archive
@@ -70,14 +64,15 @@ pub fn import_theme_archive(
         }
 
         let rel_name = raw_name.replace('\\', "/");
-        let target_path = safe_join_under(&staging_dir, &rel_name)?;
+        let target_path = safe_join_under(staging_dir, &rel_name)?;
 
         let compressed = entry.compressed_size();
         let declared_uncompressed = entry.size();
         limits.validate_entry_sizes(compressed, declared_uncompressed)?;
 
         // Read bounded bytes so spoofed ZIP size headers cannot trigger unbounded allocation.
-        let max_read = limits.max_entry_bytes + 1;
+        let remaining = limits.max_total_uncompressed_bytes - total_uncompressed;
+        let max_read = limits.max_entry_bytes.min(remaining).saturating_add(1);
         let mut buf = Vec::new();
         entry.by_ref().take(max_read).read_to_end(&mut buf)?;
         let actual_size = buf.len() as u64;
@@ -91,44 +86,39 @@ pub fn import_theme_archive(
             )));
         }
 
-        write_atomic(&target_path, &buf)?;
-        extracted_files.insert(rel_name, buf);
+        if rel_name == MANIFEST_FILENAME {
+            manifest = Some(migrate_manifest_json(&buf)?);
+        } else {
+            let kind = infer_asset_kind_from_path(Path::new(&rel_name)).ok_or_else(|| {
+                Theme68Error::Security(format!("unsupported archive file: '{rel_name}'"))
+            })?;
+            validate_asset_bytes(Path::new(&rel_name), &buf, kind)?;
+            extracted_files.insert(
+                rel_name,
+                (kind, actual_size, theme68_security::sha256_hex(&buf)),
+            );
+        }
+        // Exclusive creation rejects duplicate entries, including Windows path aliases.
+        fs::create_dir_all(target_path.parent().unwrap())?;
+        File::create_new(&target_path)?.write_all(&buf)?;
     }
 
-    let manifest_bytes = extracted_files
-        .get(MANIFEST_FILENAME)
-        .ok_or_else(|| Theme68Error::Theme("archive is missing theme.json manifest".into()))?;
-    validate_asset_bytes(
-        Path::new(MANIFEST_FILENAME),
-        manifest_bytes,
-        AssetKind::Manifest,
-    )?;
-    let manifest = migrate_manifest_json(manifest_bytes)?;
-    manifest.validate(&staging_dir)?;
-
-    // Verify every declared asset exists, passes SHA-256 integrity, and matches magic bytes.
-    let mut declared_paths: HashMap<String, ()> = HashMap::new();
+    let manifest =
+        manifest.ok_or_else(|| Theme68Error::Theme("archive is missing theme.json".into()))?;
+    manifest.validate(staging_dir)?;
     for asset in &manifest.assets {
         let norm = asset.relative_path.replace('\\', "/");
-        let bytes = extracted_files.get(&norm).ok_or_else(|| {
-            Theme68Error::Theme(format!("declared asset missing from archive: '{norm}'"))
-        })?;
-        verify_sha256(bytes, &asset.sha256)?;
-        validate_asset_bytes(Path::new(&norm), bytes, asset.kind.into())?;
-        declared_paths.insert(norm, ());
-    }
-
-    // Also inspect any extra files in the archive so undeclared executables/scripts cannot sneak in.
-    for (rel, bytes) in &extracted_files {
-        if rel == MANIFEST_FILENAME || declared_paths.contains_key(rel) {
-            continue;
+        let (kind, size, hash) = extracted_files
+            .get(&norm)
+            .ok_or_else(|| Theme68Error::Theme(format!("declared asset missing: '{norm}'")))?;
+        if *kind != AssetKind::from(asset.kind)
+            || *size != asset.size_bytes
+            || !hash.eq_ignore_ascii_case(&asset.sha256)
+        {
+            return Err(Theme68Error::Security(format!(
+                "asset metadata mismatch: '{norm}'"
+            )));
         }
-        let kind = infer_asset_kind_from_path(Path::new(rel)).ok_or_else(|| {
-            Theme68Error::Security(format!(
-                "undeclared or unsupported file type in archive: '{rel}'"
-            ))
-        })?;
-        validate_asset_bytes(Path::new(rel), bytes, kind)?;
     }
 
     // Rewrite migrated manifest cleanly to staging.
@@ -136,11 +126,31 @@ pub fn import_theme_archive(
     write_atomic(&staging_dir.join(MANIFEST_FILENAME), &clean_manifest_bytes)?;
 
     let final_dir = themes_dir.join(sanitize_id(&manifest.id)?);
-    if final_dir.exists() {
-        fs::remove_dir_all(&final_dir)?;
+    // Keep a recoverable copy across replacement. A subsequent import with the
+    // same ID repairs an interruption between the two directory renames.
+    let backup = themes_dir.join(format!(".previous-{}", manifest.id));
+    if backup.exists() {
+        if final_dir.exists() {
+            fs::remove_dir_all(&backup)?;
+        } else {
+            fs::rename(&backup, &final_dir)?;
+        }
     }
-    fs::rename(&staging_dir, &final_dir)?;
-    std::mem::forget(cleanup);
+    let replacing = final_dir.exists();
+    if replacing {
+        fs::rename(&final_dir, &backup)?;
+    }
+    if let Err(err) = fs::rename(staging_dir, &final_dir) {
+        if replacing {
+            fs::rename(&backup, &final_dir)?;
+        }
+        return Err(err.into());
+    }
+    if replacing {
+        if let Err(err) = fs::remove_dir_all(&backup) {
+            tracing::warn!("Previous theme retained for cleanup: {err}");
+        }
+    }
 
     Ok(manifest)
 }
@@ -154,7 +164,10 @@ pub fn export_theme_archive(theme_dir: &Path, destination_path: &Path) -> Result
             manifest_path.display()
         )));
     }
-    let raw = fs::read(&manifest_path)?;
+    theme68_security::reject_link(theme_dir)?;
+    theme68_security::reject_link(&manifest_path)?;
+    let limits = ArchiveSecurityLimits::default();
+    let raw = theme68_security::read_bounded(&manifest_path, limits.max_entry_bytes)?;
     let manifest = migrate_manifest_json(&raw)?;
     manifest.validate(theme_dir)?;
 
@@ -162,9 +175,29 @@ pub fn export_theme_archive(theme_dir: &Path, destination_path: &Path) -> Result
         fs::create_dir_all(parent)?;
     }
 
-    let tmp_dest = destination_path.with_extension("theme68.tmp");
+    let parent = destination_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if parent
+        .canonicalize()?
+        .starts_with(theme_dir.canonicalize()?)
     {
-        let file = File::create(&tmp_dest)?;
+        return Err(Theme68Error::Validation(
+            "export outside the source theme directory".into(),
+        ));
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp_dest = parent.join(format!(
+        ".export-{}-{nonce}.theme68.tmp",
+        std::process::id()
+    ));
+    let file = File::create_new(&tmp_dest)?;
+    let _temp = TempFileCleanup(tmp_dest.clone());
+    {
         let mut zip = ZipWriter::new(file);
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
@@ -175,11 +208,19 @@ pub fn export_theme_archive(theme_dir: &Path, destination_path: &Path) -> Result
 
         let mut files = Vec::new();
         collect_files_recursive(theme_dir, theme_dir, &mut files)?;
+        let mut remaining = limits
+            .max_total_uncompressed_bytes
+            .saturating_sub(clean_manifest.len() as u64);
         for (rel, full_path) in files {
             if rel == MANIFEST_FILENAME {
                 continue;
             }
-            let bytes = fs::read(&full_path)?;
+            let bytes =
+                theme68_security::read_bounded(&full_path, remaining.min(limits.max_entry_bytes))?;
+            remaining -= bytes.len() as u64;
+            let kind = infer_asset_kind_from_path(&full_path)
+                .ok_or_else(|| Theme68Error::Validation(format!("unsupported asset: {rel}")))?;
+            validate_asset_bytes(&full_path, &bytes, kind)?;
             zip.start_file(&rel, options)
                 .map_err(|e| Theme68Error::Theme(format!("zip write failed: {e}")))?;
             zip.write_all(&bytes)?;
@@ -189,9 +230,6 @@ pub fn export_theme_archive(theme_dir: &Path, destination_path: &Path) -> Result
             .map_err(|e| Theme68Error::Theme(format!("zip finalize failed: {e}")))?;
     }
 
-    if destination_path.exists() {
-        let _ = fs::remove_file(destination_path);
-    }
     fs::rename(&tmp_dest, destination_path)?;
     Ok(())
 }
@@ -204,6 +242,7 @@ fn collect_files_recursive(
     for entry in fs::read_dir(current)? {
         let entry = entry?;
         let path = entry.path();
+        theme68_security::reject_link(&path)?;
         if path.is_dir() {
             collect_files_recursive(root, &path, out)?;
         } else {
@@ -228,7 +267,32 @@ fn infer_asset_kind_from_path(path: &Path) -> Option<AssetKind> {
     }
 }
 
-struct StagingCleanup(PathBuf);
+struct TempFileCleanup(PathBuf);
+impl Drop for TempFileCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) struct StagingCleanup(PathBuf);
+impl StagingCleanup {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+pub(crate) fn new_staging(themes_dir: &Path) -> Result<StagingCleanup> {
+    fs::create_dir_all(themes_dir)?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_dir = themes_dir.join(format!(".staging-{}-{nonce}", std::process::id()));
+    fs::create_dir(&staging_dir)?;
+
+    Ok(StagingCleanup(staging_dir))
+}
+
 impl Drop for StagingCleanup {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -297,6 +361,28 @@ mod tests {
                 .unwrap();
         assert_eq!(imported.id, "test-pack");
         assert!(themes_dir.join("test-pack").join("assets/wp.png").exists());
+
+        // Replacing a valid theme must reject an inconsistent declared size
+        // before publishing any staged changes.
+        let mut wrong_size = manifest.clone();
+        wrong_size.assets[0].size_bytes += 1;
+        let modified = base.join("wrong-size.theme68");
+        let mut zip = ZipWriter::new(File::create(&modified).unwrap());
+        zip.start_file("theme.json", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&serde_json::to_vec(&wrong_size).unwrap())
+            .unwrap();
+        zip.start_file("assets/wp.png", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&png).unwrap();
+        zip.finish().unwrap();
+        assert!(
+            import_theme_archive(&modified, &themes_dir, ArchiveSecurityLimits::default()).is_err()
+        );
+        assert_eq!(
+            fs::read(themes_dir.join("test-pack/assets/wp.png")).unwrap(),
+            png
+        );
 
         // Traversal archive must fail.
         let bad_zip = base.join("traversal.theme68");

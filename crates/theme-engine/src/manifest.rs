@@ -144,44 +144,7 @@ impl ThemeManifest {
         resolved.desktop_effects.enabled = self.enabled_modules.contains(&ModuleId::DesktopEffects);
         resolved.appearance.enabled = self.enabled_modules.contains(&ModuleId::Appearance);
 
-        resolved.wallpaper.static_path =
-            resolve_opt_path(pack_root, resolved.wallpaper.static_path)?;
-        resolved.wallpaper.light_path = resolve_opt_path(pack_root, resolved.wallpaper.light_path)?;
-        resolved.wallpaper.dark_path = resolve_opt_path(pack_root, resolved.wallpaper.dark_path)?;
-        resolved.wallpaper.animated_asset_path =
-            resolve_opt_path(pack_root, resolved.wallpaper.animated_asset_path)?;
-        resolved.wallpaper.slideshow_paths = resolved
-            .wallpaper
-            .slideshow_paths
-            .into_iter()
-            .map(|p| resolve_rel(pack_root, &p))
-            .collect::<Result<Vec<_>>>()?;
-        for entry in &mut resolved.wallpaper.per_monitor {
-            entry.image_path = resolve_rel(pack_root, &entry.image_path)?;
-        }
-        for ch in &mut resolved.desktop_companions.characters {
-            ch.sprite_sheet_path = resolve_opt_path(pack_root, ch.sprite_sheet_path.take())?;
-        }
-
-        resolved.cursor.roles.arrow =
-            resolve_opt_path(pack_root, resolved.cursor.roles.arrow.take())?;
-        resolved.cursor.roles.hand =
-            resolve_opt_path(pack_root, resolved.cursor.roles.hand.take())?;
-        resolved.cursor.roles.ibeam =
-            resolve_opt_path(pack_root, resolved.cursor.roles.ibeam.take())?;
-        resolved.cursor.roles.wait =
-            resolve_opt_path(pack_root, resolved.cursor.roles.wait.take())?;
-        resolved.cursor.roles.app_starting =
-            resolve_opt_path(pack_root, resolved.cursor.roles.app_starting.take())?;
-        resolved.cursor.roles.crosshair =
-            resolve_opt_path(pack_root, resolved.cursor.roles.crosshair.take())?;
-        resolved.cursor.roles.size_all =
-            resolve_opt_path(pack_root, resolved.cursor.roles.size_all.take())?;
-
-        for ev in &mut resolved.sounds.events {
-            ev.wav_path = resolve_rel(pack_root, &ev.wav_path)?;
-        }
-
+        map_asset_paths(&mut resolved, |path, _| resolve_rel(pack_root, path))?;
         Ok(resolved)
     }
 }
@@ -191,11 +154,49 @@ fn resolve_rel(pack_root: &Path, rel: &str) -> Result<String> {
     Ok(joined.to_string_lossy().to_string())
 }
 
-fn resolve_opt_path(pack_root: &Path, rel: Option<String>) -> Result<Option<String>> {
-    match rel {
-        Some(r) => Ok(Some(resolve_rel(pack_root, &r)?)),
-        None => Ok(None),
+pub(crate) fn map_asset_paths(
+    config: &mut ModulesConfig,
+    mut map: impl FnMut(&str, ThemeAssetKind) -> Result<String>,
+) -> Result<()> {
+    let wallpaper = &mut config.wallpaper;
+    for p in [
+        &mut wallpaper.static_path,
+        &mut wallpaper.light_path,
+        &mut wallpaper.dark_path,
+        &mut wallpaper.animated_asset_path,
+    ]
+    .into_iter()
+    .flatten()
+    .chain(wallpaper.slideshow_paths.iter_mut())
+    .chain(wallpaper.per_monitor.iter_mut().map(|m| &mut m.image_path))
+    .chain(
+        config
+            .desktop_companions
+            .characters
+            .iter_mut()
+            .filter_map(|ch| ch.sprite_sheet_path.as_mut()),
+    ) {
+        *p = map(p, ThemeAssetKind::Image)?;
     }
+    let roles = &mut config.cursor.roles;
+    for p in [
+        &mut roles.arrow,
+        &mut roles.hand,
+        &mut roles.ibeam,
+        &mut roles.wait,
+        &mut roles.app_starting,
+        &mut roles.crosshair,
+        &mut roles.size_all,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        *p = map(p, ThemeAssetKind::Cursor)?;
+    }
+    for event in &mut config.sounds.events {
+        event.wav_path = map(&event.wav_path, ThemeAssetKind::Sound)?;
+    }
+    Ok(())
 }
 
 /// Migrates legacy schema v0 manifests into schema v1 cleanly.

@@ -27,7 +27,8 @@ pub fn current_user_sid_string() -> Result<String> {
             ));
         }
 
-        let mut buffer = vec![0u8; needed_len as usize];
+        // TOKEN_USER contains a pointer and requires pointer-aligned storage.
+        let mut buffer = vec![0usize; (needed_len as usize).div_ceil(std::mem::size_of::<usize>())];
         GetTokenInformation(
             token,
             TokenUser,

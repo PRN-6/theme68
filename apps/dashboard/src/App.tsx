@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { tauriCoreClient, type CoreApi } from "./api/coreClient";
 import { Sidebar } from "./components/Sidebar";
 import {
@@ -60,16 +60,20 @@ export function App({ api = tauriCoreClient, pollIntervalMs = 2000 }: AppProps) 
     document.documentElement.dataset.theme = uiTheme;
   }, [uiTheme]);
 
+  const revision = useRef(0);
   const refreshAll = useCallback(async () => {
+    const request = ++revision.current;
     try {
       const [snap, cfg] = await Promise.all([
         api.getSnapshot(),
         api.getConfig(),
       ]);
+      if (request !== revision.current) return;
       setSnapshot(snap);
       setConfig(cfg);
       setError(null);
     } catch (err) {
+      if (request !== revision.current) return;
       setError(err instanceof Error ? err.message : String(err));
     }
   }, [api]);
@@ -83,14 +87,26 @@ export function App({ api = tauriCoreClient, pollIntervalMs = 2000 }: AppProps) 
       })
       .catch(() => {});
 
-    void refreshAll();
-    const timer = window.setInterval(() => {
-      void refreshAll();
-    }, pollIntervalMs);
-
+    let timer: number | undefined;
+    let polling = false;
+    const poll = async () => {
+      window.clearTimeout(timer);
+      if (!active || document.hidden || polling) return;
+      polling = true;
+      try {
+        await refreshAll();
+      } finally {
+        polling = false;
+        if (active && !document.hidden) timer = window.setTimeout(poll, pollIntervalMs);
+      }
+    };
+    void poll();
+    document.addEventListener("visibilitychange", poll);
     return () => {
       active = false;
-      window.clearInterval(timer);
+      revision.current++;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", poll);
     };
   }, [api, pollIntervalMs, refreshAll]);
 

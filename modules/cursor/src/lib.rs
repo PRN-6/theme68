@@ -66,7 +66,10 @@ impl CustomizationModule for CursorModule {
         for (_role, path_opt) in mappings {
             if let Some(path_str) = path_opt {
                 let p = Path::new(path_str);
-                let bytes = std::fs::read(p)?;
+                let bytes = theme68_security::read_bounded(
+                    p,
+                    theme68_security::ArchiveSecurityLimits::default().max_entry_bytes,
+                )?;
                 validate_asset_bytes(p, &bytes, AssetKind::Cursor)?;
             }
         }
@@ -74,8 +77,8 @@ impl CustomizationModule for CursorModule {
         {
             let mut j = self.journal.lock().unwrap();
             for (role, path_opt) in mappings {
-                if path_opt.is_some() {
-                    j.record_cursor_baseline(role, self.backend.as_ref())?;
+                if let Some(path) = path_opt {
+                    j.record_cursor_baseline(role, path, self.backend.as_ref())?;
                 }
             }
             j.save(&self.journal_path)?;

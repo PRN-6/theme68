@@ -15,12 +15,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_SETDESKWALLPAPER,
 };
 
-struct ComApartmentGuard(bool);
+/// Balances successful per-thread COM initialization, including S_FALSE.
+pub struct ComApartmentGuard(bool, std::marker::PhantomData<std::rc::Rc<()>>);
 impl ComApartmentGuard {
-    fn enter() -> Self {
+    pub fn enter() -> Self {
         unsafe {
             let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            Self(hr.is_ok())
+            Self(hr.is_ok(), std::marker::PhantomData)
         }
     }
 }
