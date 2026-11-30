@@ -1,0 +1,30 @@
+[package]
+name = "theme68-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "theme68-core"
+path = "src/main.rs"
+
+[dependencies]
+theme68-common.workspace = true
+theme68-configuration.workspace = true
+theme68-ipc.workspace = true
+theme68-module-api.workspace = true
+theme68-security.workspace = true
+theme68-tray.workspace = true
+theme68-windows-integration.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_System_LibraryLoader",
+  "Win32_System_RemoteDesktop",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows-core.workspace = true

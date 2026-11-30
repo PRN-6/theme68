@@ -1,0 +1,19 @@
+[package]
+name = "theme68-tray"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+theme68-common.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+theme68-windows-integration.workspace = true
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+windows-core.workspace = true

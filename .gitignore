@@ -1,0 +1,29 @@
+# Rust / Cargo
+/target/
+**/target/
+Cargo.lock.bak
+*.pdb
+
+# Node / Frontend / Tauri
+node_modules/
+**/node_modules/
+apps/dashboard/dist/
+apps/dashboard/src-tauri/gen/
+apps/dashboard/src-tauri/target/
+playwright-report/
+test-results/
+
+# Build & Packaging Artifacts
+dist/
+installer/output/
+*.exe
+*.msi
+*.zip
+*.theme68.tmp
+
+# Runtime / Logs / Temp
+*.log
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
