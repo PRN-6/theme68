@@ -1,7 +1,7 @@
 use crate::protocol::{decode_frame, encode_frame, IpcRequest, IpcResponse};
 use std::io::{Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -25,6 +25,7 @@ use windows::Win32::System::Pipes::{
 };
 
 const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
+const MAX_CONCURRENT_IPC_WORKERS: usize = 16;
 
 /// Returns the per-user Windows Named Pipe path for `theme68-core.exe`.
 pub fn default_pipe_name() -> Result<String> {
@@ -116,6 +117,7 @@ fn run_server_loop(
     };
     let pipe_wide = to_wide_null(pipe_name);
 
+    let active_workers = Arc::new(AtomicUsize::new(0));
     let mut ready = Some(ready);
     while !shutdown.load(Ordering::SeqCst) {
         let sa = security.as_security_attributes();
@@ -175,12 +177,31 @@ fn run_server_loop(
         }
 
         let handler_ref = Arc::clone(&handler);
+        let workers_ref = Arc::clone(&active_workers);
         // Moving an owned handle into the closure also closes it if spawn fails.
         let owned = unsafe { OwnedHandle::from_raw_handle(pipe.0) };
+        if active_workers.load(Ordering::Acquire) >= MAX_CONCURRENT_IPC_WORKERS {
+            warn!("IPC worker limit reached ({MAX_CONCURRENT_IPC_WORKERS}); rejecting connection");
+            unsafe {
+                let _ = DisconnectNamedPipe(HANDLE(owned.as_raw_handle()));
+            }
+            continue;
+        }
+        active_workers.fetch_add(1, Ordering::AcqRel);
         if let Err(err) = thread::Builder::new()
             .name("theme68-ipc-conn".to_string())
-            .spawn(move || handle_client_connection(owned, &handler_ref))
+            .spawn(move || {
+                struct WorkerDropGuard(Arc<AtomicUsize>);
+                impl Drop for WorkerDropGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::AcqRel);
+                    }
+                }
+                let _guard = WorkerDropGuard(workers_ref);
+                handle_client_connection(owned, &handler_ref);
+            })
         {
+            active_workers.fetch_sub(1, Ordering::AcqRel);
             error!("could not start IPC worker: {err}");
         }
     }

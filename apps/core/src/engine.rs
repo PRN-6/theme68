@@ -6,7 +6,7 @@ use theme68_common::{
     AppPaths, CapabilitySupport, EffectivePowerState, EngineStateSnapshot, ModuleId, PauseReason,
     PerformanceProfile, Result, Theme68Error, ThemeSummary, APP_VERSION,
 };
-use theme68_configuration::{AppConfig, ConfigStore};
+use theme68_configuration::{AppConfig, ConfigStore, WallpaperMode};
 use theme68_ipc::{IpcCommand, IpcPayload, IpcRequest, IpcResponse};
 use theme68_mod_appearance::AppearanceModule;
 use theme68_mod_companions::DesktopCompanionsModule;
@@ -32,6 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP, WM_CLOSE};
 
 pub const WM_CORE_REFRESH_TRAY: u32 = WM_APP + 201;
 pub const WM_CORE_OPEN_DASHBOARD: u32 = WM_APP + 202;
+pub const WM_CORE_SYNC_TIMERS: u32 = WM_APP + 204;
 
 /// Core engine runtime state protected by a short-lived mutex.
 pub struct CoreRuntime {
@@ -46,6 +47,7 @@ pub struct CoreRuntime {
     pub theme_library: ThemeLibrary,
     pub windows_backend: Arc<dyn WindowsSettingsBackend>,
     pub journal: Arc<Mutex<WindowsChangeJournal>>,
+    pub preview_baseline: Option<(AppConfig, WindowsChangeJournal)>,
     pub overlay_host: OverlayHostManager,
     pub last_metrics: theme68_common::SystemMetrics,
     pub default_companion_sprite: Option<PathBuf>,
@@ -121,6 +123,7 @@ impl CoreRuntime {
             theme_library,
             windows_backend,
             journal,
+            preview_baseline: None,
             overlay_host,
             last_metrics: theme68_common::SystemMetrics::default(),
             default_companion_sprite,
@@ -153,6 +156,18 @@ impl CoreRuntime {
         let ctx = self.module_context();
         self.module_registry.sync_with_config(&ctx, &self.config);
         self.sync_overlay_host();
+        self.post_sync_timers();
+    }
+
+    pub fn needs_periodic_timer(&self) -> bool {
+        self.dashboard_pid.is_some()
+            || crate::overlay_host::needs_overlay_host(&self.config)
+            || (self.config.modules.wallpaper.enabled
+                && matches!(
+                    self.config.modules.wallpaper.mode,
+                    WallpaperMode::Slideshow | WallpaperMode::LightDarkAuto
+                ))
+            || self.fullscreen_detected
     }
 
     pub fn sync_overlay_host(&mut self) {
@@ -220,6 +235,7 @@ impl CoreRuntime {
                 .sample(self.dashboard_pid, renderer_bytes);
         }
         self.sync_overlay_host();
+        self.post_sync_timers();
     }
 
     pub fn snapshot(&mut self) -> EngineStateSnapshot {
@@ -321,7 +337,47 @@ impl CoreRuntime {
     }
 
     pub fn apply_theme_atomic(&mut self, theme_id: &str) -> Result<()> {
+        self.apply_theme_inner(theme_id, true)?;
+        self.preview_baseline = None;
+        Ok(())
+    }
+
+    pub fn preview_theme(&mut self, theme_id: &str) -> Result<()> {
+        let had_baseline = self.preview_baseline.is_some();
+        if !had_baseline {
+            let baseline_journal = self.journal.lock().unwrap().clone();
+            self.preview_baseline = Some((self.config.clone(), baseline_journal));
+        }
+        if let Err(err) = self.apply_theme_inner(theme_id, false) {
+            if !had_baseline {
+                self.preview_baseline = None;
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn revert_preview(&mut self) -> Result<()> {
+        let Some((baseline_cfg, baseline_journal)) = self.preview_baseline.take() else {
+            return Ok(());
+        };
+        let jpath = self.paths.journal_file();
+        self.journal.lock().unwrap().rollback_added_since(
+            &baseline_journal,
+            self.windows_backend.as_ref(),
+            &jpath,
+        )?;
+        self.config = baseline_cfg;
+        self.sync_modules();
+        self.config_store.save(&self.config)?;
+        self.last_error = None;
+        self.post_refresh_tray();
+        Ok(())
+    }
+
+    fn apply_theme_inner(&mut self, theme_id: &str, persist: bool) -> Result<()> {
         let prev_config = self.config.clone();
+        let before_journal = self.journal.lock().unwrap().clone();
         let (next_config, _manifest) = self
             .theme_library
             .prepare_config_for_theme(theme_id, &self.config)?;
@@ -339,13 +395,23 @@ impl CoreRuntime {
 
         if let Some(err_msg) = critical_err {
             warn!("Theme switch '{theme_id}' failed ({err_msg}); rolling back.");
+            let jpath = self.paths.journal_file();
+            if let Err(rb_err) = self.journal.lock().unwrap().rollback_added_since(
+                &before_journal,
+                self.windows_backend.as_ref(),
+                &jpath,
+            ) {
+                warn!("Journal partial rollback warning during failed theme switch: {rb_err}");
+            }
             self.config = prev_config;
             self.sync_modules();
             self.last_error = Some(err_msg.clone());
             return Err(Theme68Error::Theme(err_msg));
         }
 
-        self.config_store.save(&self.config)?;
+        if persist {
+            self.config_store.save(&self.config)?;
+        }
         self.last_error = None;
         self.post_refresh_tray();
         Ok(())
@@ -421,6 +487,7 @@ impl CoreRuntime {
             ui_exe.display()
         );
         self.dashboard_pid = Some(pid);
+        self.post_sync_timers();
         Ok(())
     }
 
@@ -481,6 +548,19 @@ impl CoreRuntime {
                 let _ = PostMessageW(
                     Some(HWND(self.main_hwnd as *mut core::ffi::c_void)),
                     WM_CLOSE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
+
+    pub fn post_sync_timers(&self) {
+        if self.main_hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.main_hwnd as *mut core::ffi::c_void)),
+                    WM_CORE_SYNC_TIMERS,
                     WPARAM(0),
                     LPARAM(0),
                 );
@@ -728,6 +808,7 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
             config.sanitize();
             match rt.config_store.save(&config) {
                 Ok(()) => {
+                    rt.preview_baseline = None;
                     rt.config = *config;
                     rt.sync_modules();
                     rt.refresh_environment_and_metrics();
@@ -770,12 +851,47 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
                 themes: rt.list_themes(),
             },
         ),
-        IpcCommand::ApplyTheme { theme_id } | IpcCommand::PreviewTheme { theme_id } => {
-            match rt.apply_theme_atomic(&theme_id) {
-                Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
-                Err(err) => IpcResponse::err(req_id, err.to_string()),
+        IpcCommand::ApplyTheme { theme_id } => match rt.apply_theme_atomic(&theme_id) {
+            Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
+        IpcCommand::PreviewTheme { theme_id } => match rt.preview_theme(&theme_id) {
+            Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
+        IpcCommand::RevertPreview => match rt.revert_preview() {
+            Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
+        IpcCommand::EditTheme {
+            theme_id,
+            name,
+            author,
+            description,
+        } => match rt
+            .theme_library
+            .edit_theme(&theme_id, &name, &author, &description)
+        {
+            Ok(manifest) => {
+                let summary = ThemeSummary {
+                    is_active: rt.config.general.active_theme_id.as_deref()
+                        == Some(manifest.id.as_str()),
+                    id: manifest.id,
+                    name: manifest.name,
+                    author: manifest.author,
+                    description: manifest.description,
+                    version: manifest.version,
+                    schema_version: manifest.schema_version,
+                    preview_image_path: manifest.preview_image,
+                    enabled_modules: manifest.enabled_modules,
+                    performance_profile: manifest.performance_profile,
+                    built_in: false,
+                };
+                rt.post_refresh_tray();
+                IpcResponse::success(req_id, IpcPayload::ThemeSummary { theme: summary })
             }
-        }
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
         IpcCommand::ImportTheme { archive_path } => {
             match rt.theme_library.import_archive(Path::new(&archive_path)) {
                 Ok(manifest) => {
@@ -894,11 +1010,13 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
         }
         IpcCommand::RegisterDashboardPid { pid } => {
             rt.dashboard_pid = Some(pid);
+            rt.post_sync_timers();
             IpcResponse::success(req_id, IpcPayload::Ack)
         }
         IpcCommand::UnregisterDashboardPid { pid } => {
             if rt.dashboard_pid == Some(pid) {
                 rt.dashboard_pid = None;
+                rt.post_sync_timers();
             }
             IpcResponse::success(req_id, IpcPayload::Ack)
         }

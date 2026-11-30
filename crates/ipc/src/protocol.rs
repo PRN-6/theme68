@@ -37,6 +37,29 @@ impl IpcRequest {
             | IpcCommand::DeleteTheme { theme_id } => {
                 sanitize_id(theme_id)?;
             }
+            IpcCommand::EditTheme {
+                theme_id,
+                name,
+                author,
+                description,
+            } => {
+                sanitize_id(theme_id)?;
+                if name.trim().is_empty() || name.len() > 80 {
+                    return Err(Theme68Error::Validation(
+                        "theme name must be 1..=80 characters".to_string(),
+                    ));
+                }
+                if author.trim().is_empty() || author.len() > 80 {
+                    return Err(Theme68Error::Validation(
+                        "theme author must be 1..=80 characters".to_string(),
+                    ));
+                }
+                if description.len() > 512 {
+                    return Err(Theme68Error::Validation(
+                        "theme description exceeds 512 characters".to_string(),
+                    ));
+                }
+            }
             IpcCommand::DuplicateTheme {
                 source_theme_id,
                 new_theme_id,
@@ -112,6 +135,13 @@ pub enum IpcCommand {
     },
     PreviewTheme {
         theme_id: String,
+    },
+    RevertPreview,
+    EditTheme {
+        theme_id: String,
+        name: String,
+        author: String,
+        description: String,
     },
     ImportTheme {
         archive_path: String,

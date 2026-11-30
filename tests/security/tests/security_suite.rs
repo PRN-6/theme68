@@ -9,10 +9,10 @@ use theme68_ipc::{
     NamedPipeServer,
 };
 use theme68_security::{
-    safe_join_under, sanitize_id, sha256_hex, validate_asset_bytes, ArchiveSecurityLimits,
-    AssetKind,
+    reject_link, safe_join_under, sanitize_id, sha256_hex, validate_asset_bytes,
+    ArchiveSecurityLimits, AssetKind,
 };
-use theme68_theme_engine::{import_theme_archive, ThemeAssetEntry, ThemeManifest};
+use theme68_theme_engine::{import_theme_archive, ThemeAssetEntry, ThemeLibrary, ThemeManifest};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -167,4 +167,126 @@ fn rejects_invalid_oversized_and_malformed_ipc_messages() {
     assert!(!encoded.is_empty());
 
     server.stop();
+}
+
+#[test]
+fn rejects_duplicate_zip_entries_and_reparse_points() {
+    let base = temp_dir("dup_and_link");
+    let themes_dir = base.join("themes");
+    fs::create_dir_all(&themes_dir).unwrap();
+
+    // 1. Duplicate ZIP entry path should be rejected before extraction.
+    let dup_zip = base.join("duplicate.theme68");
+    let png = valid_png();
+    let manifest = ThemeManifest {
+        schema_version: 1,
+        id: "dup-test".into(),
+        name: "Dup Test".into(),
+        author: "tester".into(),
+        description: "Duplicate archive entry".into(),
+        version: "1.0.0".into(),
+        preview_image: Some("assets/dup.png".into()),
+        min_app_version: "0.1.0".into(),
+        supported_windows: vec!["win11".into()],
+        enabled_modules: vec![],
+        module_configs: ModulesConfig::default(),
+        performance_profile: PerformanceProfile::Balanced,
+        assets: vec![ThemeAssetEntry {
+            relative_path: "assets/dup.png".into(),
+            kind: theme68_theme_engine::manifest::ThemeAssetKind::Image,
+            sha256: sha256_hex(&png),
+            size_bytes: png.len() as u64,
+        }],
+    };
+    {
+        let f = File::create(&dup_zip).unwrap();
+        let mut z = ZipWriter::new(f);
+        z.start_file("theme.json", SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(&serde_json::to_vec(&manifest).unwrap())
+            .unwrap();
+        z.start_file("assets/dup.png", SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(&png).unwrap();
+        z.start_file("assets\\dup.png", SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(&png).unwrap();
+        z.finish().unwrap();
+    }
+    assert!(import_theme_archive(&dup_zip, &themes_dir, ArchiveSecurityLimits::default()).is_err());
+
+    // 2. Windows directory junction (reparse point, FILE_ATTRIBUTE_REPARSE_POINT 0x400) must be rejected.
+    #[cfg(windows)]
+    {
+        let target = base.join("real_target");
+        let junction = base.join("junction_link");
+        fs::create_dir_all(&target).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+        assert!(reject_link(&junction).is_err());
+        let _ = fs::remove_dir(&junction);
+    }
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn edit_theme_updates_user_theme_and_blocks_builtin() {
+    let base = temp_dir("edit_theme");
+    let user_dir = base.join("user");
+    let builtin_dir = base.join("builtin");
+    fs::create_dir_all(user_dir.join("custom-one")).unwrap();
+    fs::create_dir_all(builtin_dir.join("built-one")).unwrap();
+
+    let mut manifest = ThemeManifest {
+        schema_version: 1,
+        id: "custom-one".into(),
+        name: "Custom One".into(),
+        author: "User".into(),
+        description: "Initial".into(),
+        version: "1.0.0".into(),
+        preview_image: None,
+        min_app_version: "0.1.0".into(),
+        supported_windows: vec!["win11".into()],
+        enabled_modules: vec![],
+        module_configs: ModulesConfig::default(),
+        performance_profile: PerformanceProfile::Balanced,
+        assets: vec![],
+    };
+    fs::write(
+        user_dir.join("custom-one").join("theme.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    manifest.id = "built-one".into();
+    manifest.name = "Built One".into();
+    fs::write(
+        builtin_dir.join("built-one").join("theme.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let lib = ThemeLibrary::with_dirs(user_dir, Some(builtin_dir));
+    let updated = lib
+        .edit_theme("custom-one", "Renamed One", "New Author", "Updated desc")
+        .unwrap();
+    assert_eq!(updated.name, "Renamed One");
+    assert_eq!(updated.author, "New Author");
+    assert_eq!(updated.description, "Updated desc");
+
+    assert!(lib
+        .edit_theme("built-one", "Hacked", "Attacker", "Blocked")
+        .is_err());
+
+    let _ = fs::remove_dir_all(&base);
 }

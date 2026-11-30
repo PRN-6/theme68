@@ -1,6 +1,8 @@
 use crate::engine::{
     handle_tray_action, CoreRuntime, WM_CORE_OPEN_DASHBOARD, WM_CORE_REFRESH_TRAY,
+    WM_CORE_SYNC_TIMERS,
 };
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use theme68_common::{Result, Theme68Error};
 use theme68_tray::{TrayController, WM_TRAY_CALLBACK};
@@ -16,12 +18,14 @@ use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
 use windows::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetTimer, SetWindowLongPtrW, TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA,
-    HMENU, MSG, PBT_APMPOWERSTATUSCHANGE, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND,
-    PBT_POWERSETTINGCHANGE, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    GetWindowLongPtrW, KillTimer, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetTimer, SetWindowLongPtrW, TranslateMessage, CREATESTRUCTW,
+    CW_USEDEFAULT, EVENT_SYSTEM_FOREGROUND, GWLP_USERDATA, HMENU, MSG, PBT_APMPOWERSTATUSCHANGE,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_POWERBROADCAST, WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
     WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
@@ -32,10 +36,13 @@ const TIMER_SMOKE_EXIT_ID: usize = 2;
 const WTS_SESSION_LOCK: u32 = 0x7;
 const WTS_SESSION_UNLOCK: u32 = 0x8;
 
+static HOOK_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
+
 struct WindowContext {
     runtime: Arc<Mutex<CoreRuntime>>,
     tray: TrayController,
     taskbar_created_msg: u32,
+    env_timer_armed: bool,
 }
 
 /// Runs the native event-driven Win32 message loop for `theme68-core.exe`.
@@ -96,6 +103,16 @@ pub fn run_message_loop(
         .map_err(|e| Theme68Error::Windows(format!("CreateWindowExW failed: {e}")))?;
 
         runtime.lock().unwrap().main_hwnd = hwnd.0 as isize;
+        HOOK_TARGET_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        let fg_hook = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(foreground_win_event_proc),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
         let display_notification = RegisterPowerSettingNotification(
             windows::Win32::Foundation::HANDLE(hwnd.0),
             &GUID_SESSION_DISPLAY_STATUS,
@@ -105,7 +122,6 @@ pub fn run_message_loop(
             warn!("Display notifications unavailable: {err}");
         }
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
-        let _ = SetTimer(Some(hwnd), TIMER_ENV_CHECK_ID, 2000, None);
         if let Some(ms) = smoke_exit_ms {
             let _ = SetTimer(Some(hwnd), TIMER_SMOKE_EXIT_ID, ms.max(50) as u32, None);
         }
@@ -116,6 +132,7 @@ pub fn run_message_loop(
                 warn!("Could not auto-launch dashboard: {err}");
             }
         }
+        let _ = PostMessageW(Some(hwnd), WM_CORE_SYNC_TIMERS, WPARAM(0), LPARAM(0));
 
         let mut msg = MSG::default();
         let result = loop {
@@ -132,10 +149,44 @@ pub fn run_message_loop(
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         };
+        HOOK_TARGET_HWND.store(0, Ordering::SeqCst);
+        if !fg_hook.is_invalid() {
+            let _ = UnhookWinEvent(fg_hook);
+        }
         if let Ok(handle) = display_notification {
             let _ = UnregisterPowerSettingNotification(handle);
         }
         result
+    }
+}
+
+unsafe extern "system" fn foreground_win_event_proc(
+    _hwineventhook: HWINEVENTHOOK,
+    _event: u32,
+    _hwnd: HWND,
+    _idobject: i32,
+    _idchild: i32,
+    _ideventthread: u32,
+    _dwmseventtime: u32,
+) {
+    let target = HOOK_TARGET_HWND.load(Ordering::Relaxed);
+    if target != 0 {
+        let _ = PostMessageW(
+            Some(HWND(target as *mut core::ffi::c_void)),
+            WM_ENVIRONMENT_CHANGED,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+
+unsafe fn sync_env_timer(hwnd: HWND, needed: bool, armed: &mut bool) {
+    if needed && !*armed {
+        let _ = SetTimer(Some(hwnd), TIMER_ENV_CHECK_ID, 2000, None);
+        *armed = true;
+    } else if !needed && *armed {
+        let _ = KillTimer(Some(hwnd), TIMER_ENV_CHECK_ID);
+        *armed = false;
     }
 }
 
@@ -167,6 +218,7 @@ unsafe extern "system" fn window_proc(
                         runtime: Arc::clone(&pending.runtime),
                         tray,
                         taskbar_created_msg: pending.taskbar_created_msg,
+                        env_timer_armed: false,
                     });
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ctx) as isize);
                 }
@@ -220,6 +272,11 @@ unsafe extern "system" fn window_proc(
         WM_CORE_REFRESH_TRAY => {
             let tip = ctx.runtime.lock().unwrap().tray_tooltip();
             ctx.tray.set_tooltip(&tip);
+            LRESULT(0)
+        }
+        WM_CORE_SYNC_TIMERS => {
+            let needed = ctx.runtime.lock().unwrap().needs_periodic_timer();
+            sync_env_timer(hwnd, needed, &mut ctx.env_timer_armed);
             LRESULT(0)
         }
         WM_CORE_OPEN_DASHBOARD => {
@@ -288,10 +345,12 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_ENVIRONMENT_CHANGED => {
-            ctx.runtime
-                .lock()
-                .unwrap()
-                .refresh_environment_and_metrics();
+            let tip = {
+                let mut rt = ctx.runtime.lock().unwrap();
+                rt.refresh_environment_and_metrics();
+                rt.tray_tooltip()
+            };
+            ctx.tray.set_tooltip(&tip);
             LRESULT(0)
         }
         WM_CLOSE => {

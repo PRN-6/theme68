@@ -235,6 +235,31 @@ impl ThemeLibrary {
         Ok(manifest)
     }
 
+    pub fn edit_theme(
+        &self,
+        theme_id: &str,
+        name: &str,
+        author: &str,
+        description: &str,
+    ) -> Result<ThemeManifest> {
+        sanitize_id(theme_id)?;
+        let (dir, mut manifest, built_in) = self.load_theme(theme_id)?;
+        if built_in {
+            return Err(Theme68Error::Theme(
+                "built-in sample themes cannot be edited directly; duplicate to customize".into(),
+            ));
+        }
+        manifest.name = name.trim().to_string();
+        manifest.author = author.trim().to_string();
+        manifest.description = description.trim().to_string();
+        manifest.validate(&dir)?;
+        write_atomic(
+            &dir.join(MANIFEST_FILENAME),
+            &serde_json::to_vec_pretty(&manifest)?,
+        )?;
+        Ok(manifest)
+    }
+
     pub fn delete_theme(&self, theme_id: &str) -> Result<()> {
         sanitize_id(theme_id)?;
         let user_dir = self.user_themes_dir.join(theme_id);

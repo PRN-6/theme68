@@ -183,45 +183,62 @@ impl WindowsChangeJournal {
                 &serde_json::to_vec_pretty(self)?,
             )?;
         }
-        if let (Some(Some(wp)), Some(expected)) = (&self.wallpaper, &self.expected_wallpaper) {
-            let p = PathBuf::from(wp);
-            if backend.get_wallpaper()?.as_ref() == Some(expected) && p.exists() {
-                backend.set_wallpaper(&p, WallpaperFitMode::Fill)?;
+        self.restore_entries(backend, None)?;
+
+        let mut cleared = Self::default();
+        cleared.save(journal_path)?;
+        *self = cleared;
+        Ok(())
+    }
+
+    /// Rolls back only OS settings newly touched since `before` and restores `self`
+    /// back to `before` so failed theme switches leave no leaked registry/wallpaper edits.
+    pub fn rollback_added_since(
+        &mut self,
+        before: &Self,
+        backend: &dyn WindowsSettingsBackend,
+        journal_path: &Path,
+    ) -> Result<()> {
+        self.restore_entries(backend, Some(before))?;
+
+        let mut restored = before.clone();
+        restored.save(journal_path)?;
+        *self = restored;
+        Ok(())
+    }
+
+    fn restore_entries(
+        &self,
+        backend: &dyn WindowsSettingsBackend,
+        skip_existing_from: Option<&Self>,
+    ) -> Result<()> {
+        let skip_wallpaper = skip_existing_from.is_some_and(|b| b.wallpaper.is_some());
+        if !skip_wallpaper {
+            if let (Some(Some(wp)), Some(expected)) = (&self.wallpaper, &self.expected_wallpaper) {
+                let p = PathBuf::from(wp);
+                if backend.get_wallpaper()?.as_ref() == Some(expected) && p.exists() {
+                    backend.set_wallpaper(&p, WallpaperFitMode::Fill)?;
+                }
             }
         }
         for (id, orig) in &self.dwords {
+            if skip_existing_from.is_some_and(|b| b.dwords.contains_key(id)) {
+                continue;
+            }
             let Some(expected) = self.expected_dwords.get(id) else {
                 continue;
             };
-            let current = match id.as_str() {
-                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|AppsUseLightTheme" => {
-                    backend.get_apps_light_theme()?
+            if read_journal_dword(backend, id)? == Some(*expected) {
+                if let Some((key, name)) = id.split_once('|') {
+                    backend.restore_raw_dword(key, name, *orig)?;
                 }
-                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|SystemUsesLightTheme" => {
-                    backend.get_system_light_theme()?
-                }
-                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|EnableTransparency" => {
-                    backend.get_enable_transparency()?
-                }
-                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|ColorPrevalence" => {
-                    backend.get_color_prevalence()?
-                }
-                r"Software\Microsoft\Windows\DWM|AccentColor" => backend.get_dwm_accent_color()?,
-                r"Software\Microsoft\Windows\DWM|ColorizationColor" => {
-                    backend.get_dwm_colorization_color()?
-                }
-                r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel|{59031a47-3f72-44a7-89c5-5595fe6b30ee}" => {
-                    backend.get_desktop_icon_hidden()?
-                }
-                _ => continue,
-            };
-            if current == Some(*expected) {
-                let (key, name) = id.split_once('|').unwrap();
-                backend.restore_raw_dword(key, name, *orig)?;
             }
         }
         let mut cursor_changed = false;
         for (role, orig) in &self.cursor_roles {
+            if skip_existing_from.is_some_and(|b| b.cursor_roles.contains_key(role)) {
+                continue;
+            }
             if let Some(expected) = self.expected_cursors.get(role) {
                 if backend.get_cursor_role(role)?.as_ref() == Some(expected) {
                     backend.restore_cursor_role(role, orig.as_deref())?;
@@ -233,17 +250,39 @@ impl WindowsChangeJournal {
             backend.reload_cursors()?;
         }
         for (event, orig) in &self.sound_events {
+            if skip_existing_from.is_some_and(|b| b.sound_events.contains_key(event)) {
+                continue;
+            }
             if let Some(expected) = self.expected_sounds.get(event) {
                 if backend.get_sound_event(event)?.as_ref() == Some(expected) {
                     backend.set_sound_event(event, orig.as_deref())?;
                 }
             }
         }
-
-        let mut cleared = Self::default();
-        cleared.save(journal_path)?;
-        *self = cleared;
         Ok(())
+    }
+}
+
+fn read_journal_dword(backend: &dyn WindowsSettingsBackend, id: &str) -> Result<Option<u32>> {
+    match id {
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|AppsUseLightTheme" => {
+            backend.get_apps_light_theme()
+        }
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|SystemUsesLightTheme" => {
+            backend.get_system_light_theme()
+        }
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|EnableTransparency" => {
+            backend.get_enable_transparency()
+        }
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|ColorPrevalence" => {
+            backend.get_color_prevalence()
+        }
+        r"Software\Microsoft\Windows\DWM|AccentColor" => backend.get_dwm_accent_color(),
+        r"Software\Microsoft\Windows\DWM|ColorizationColor" => backend.get_dwm_colorization_color(),
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel|{59031a47-3f72-44a7-89c5-5595fe6b30ee}" => {
+            backend.get_desktop_icon_hidden()
+        }
+        _ => Ok(None),
     }
 }
 
@@ -614,6 +653,63 @@ mod tests {
             Some("external.wav")
         );
         assert!(!journal.summary().has_restore_point);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rollback_added_since_restores_only_newly_touched_entries() {
+        let dir = std::env::temp_dir().join(format!("theme68_rb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let jpath = dir.join("journal.json");
+
+        let backend = InMemoryWindowsBackend::default();
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .cursors
+            .insert("Arrow".into(), "C:\\orig.cur".into());
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .sounds
+            .insert("Notification".into(), "C:\\orig.wav".into());
+
+        let mut journal = WindowsChangeJournal::default();
+        journal
+            .record_cursor_baseline("Arrow", "C:\\theme1.cur", &backend)
+            .unwrap();
+        backend
+            .set_cursor_roles(&[("Arrow", Some("C:\\theme1.cur"))])
+            .unwrap();
+        let before = journal.clone();
+
+        // Simulate partial apply of theme2 that touched Sound before failing.
+        journal
+            .record_sound_baseline("Notification", "C:\\theme2.wav", &backend)
+            .unwrap();
+        backend
+            .set_sound_event("Notification", Some("C:\\theme2.wav"))
+            .unwrap();
+
+        journal
+            .rollback_added_since(&before, &backend, &jpath)
+            .unwrap();
+
+        // Newly touched sound must be reverted, while pre-existing theme1 cursor stays untouched.
+        assert_eq!(
+            backend.get_sound_event("Notification").unwrap().as_deref(),
+            Some("C:\\orig.wav")
+        );
+        assert_eq!(
+            backend.get_cursor_role("Arrow").unwrap().as_deref(),
+            Some("C:\\theme1.cur")
+        );
+        assert_eq!(journal.cursor_roles.len(), 1);
+        assert!(journal.sound_events.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

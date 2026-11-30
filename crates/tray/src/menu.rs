@@ -151,9 +151,13 @@ pub fn show_tray_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayA
         append_sep(root);
 
         for (cmd, profile, label) in [
-            (CMD_ECO, PerformanceProfile::Eco, "Eco Mode"),
-            (CMD_BALANCED, PerformanceProfile::Balanced, "Balanced Mode"),
-            (CMD_ULTRA, PerformanceProfile::Ultra, "Ultra Mode"),
+            (CMD_ECO, PerformanceProfile::Eco, "Enable Eco Mode"),
+            (
+                CMD_BALANCED,
+                PerformanceProfile::Balanced,
+                "Enable Balanced Mode",
+            ),
+            (CMD_ULTRA, PerformanceProfile::Ultra, "Enable Ultra Mode"),
         ] {
             let flags = if state.profile == profile {
                 MF_STRING | MF_CHECKED
@@ -179,7 +183,7 @@ pub fn show_tray_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayA
         append_string(
             root,
             CMD_RESTORE_DEFAULTS as usize,
-            "Restore Default Windows Appearance",
+            "Restore Windows Appearance",
             MF_STRING,
         );
 
