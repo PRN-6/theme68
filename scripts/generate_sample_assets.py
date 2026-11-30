@@ -92,7 +92,7 @@ def make_chime_wav() -> bytes:
     return header + bytes(pcm)
 
 
-def make_arrow_cur() -> bytes:
+def make_arrow_cur(fill: tuple[int, int, int, int] = (248, 220, 80, 255), border_rgba: tuple[int, int, int, int] = (25, 35, 50, 255)) -> bytes:
     """Generates a valid minimal 16x16 32-bit .CUR pointer."""
     w, h = 16, 16
     bih = struct.pack("<IiiHHIIiiII", 40, w, h * 2, 1, 32, 0, w * h * 4, 0, 0, 0, 0)
@@ -101,10 +101,7 @@ def make_arrow_cur() -> bytes:
         for x in range(w):
             if x <= y and y < 12 and x < 10:
                 border = x == 0 or x == y or y == 11
-                if border:
-                    pixels.extend((25, 35, 50, 255))
-                else:
-                    pixels.extend((248, 220, 80, 255))
+                pixels.extend(border_rgba if border else fill)
             else:
                 pixels.extend((0, 0, 0, 0))
     and_mask = bytes(((w + 31) // 32) * 4 * h)
@@ -114,7 +111,19 @@ def make_arrow_cur() -> bytes:
     return icon_dir + dir_entry + dib
 
 
-def build_pack(pack_id: str, name: str, author: str, description: str, profile: str, apps_light: bool, accent: str, wp_bytes: bytes, wav_bytes: bytes | None, cur_bytes: bytes | None):
+def build_pack(
+    pack_id: str,
+    name: str,
+    author: str,
+    description: str,
+    profile: str,
+    apps_light: bool,
+    accent: str,
+    wp_bytes: bytes,
+    wav_bytes: bytes | None,
+    cur_bytes: bytes | None,
+    widgets_cfg: dict | None = None,
+):
     pack_dir = os.path.join(THEMES_DIR, pack_id)
     assets_dir = os.path.join(pack_dir, "assets")
     os.makedirs(assets_dir, exist_ok=True)
@@ -170,6 +179,42 @@ def build_pack(pack_id: str, name: str, author: str, description: str, profile: 
         enabled_modules.append("cursor")
         cursor_roles["arrow"] = cur_rel
 
+    if widgets_cfg and widgets_cfg.get("enabled"):
+        enabled_modules.append("widgets")
+
+    module_configs = {
+        "wallpaper": {
+            "enabled": True,
+            "mode": "static",
+            "static_path": wp_rel,
+            "fit": "fill",
+        },
+        "taskbar": {
+            "enabled": True,
+            "enable_transparency": True,
+            "color_prevalence": False,
+        },
+        "appearance": {
+            "enabled": True,
+            "apps_light_theme": apps_light,
+            "system_light_theme": apps_light,
+            "accent_color_hex": accent,
+            "transparency_enabled": True,
+        },
+        "sounds": {
+            "enabled": wav_bytes is not None,
+            "pack_name": pack_id if wav_bytes is not None else None,
+            "events": sound_events,
+        },
+        "cursor": {
+            "enabled": cur_bytes is not None,
+            "pack_name": pack_id if cur_bytes is not None else None,
+            "roles": cursor_roles,
+        },
+    }
+    if widgets_cfg is not None:
+        module_configs["widgets"] = widgets_cfg
+
     manifest = {
         "schema_version": 1,
         "id": pack_id,
@@ -181,36 +226,7 @@ def build_pack(pack_id: str, name: str, author: str, description: str, profile: 
         "min_app_version": "0.1.0",
         "supported_windows": ["win10", "win11"],
         "enabled_modules": enabled_modules,
-        "module_configs": {
-            "wallpaper": {
-                "enabled": True,
-                "mode": "static",
-                "static_path": wp_rel,
-                "fit": "fill",
-            },
-            "taskbar": {
-                "enabled": True,
-                "enable_transparency": True,
-                "color_prevalence": False,
-            },
-            "appearance": {
-                "enabled": True,
-                "apps_light_theme": apps_light,
-                "system_light_theme": apps_light,
-                "accent_color_hex": accent,
-                "transparency_enabled": True,
-            },
-            "sounds": {
-                "enabled": wav_bytes is not None,
-                "pack_name": pack_id if wav_bytes is not None else None,
-                "events": sound_events,
-            },
-            "cursor": {
-                "enabled": cur_bytes is not None,
-                "pack_name": pack_id if cur_bytes is not None else None,
-                "roles": cursor_roles,
-            },
-        },
+        "module_configs": module_configs,
         "performance_profile": profile,
         "assets": assets,
     }
@@ -267,7 +283,48 @@ def main():
         chime,
         cur,
     )
-    print("Generated 3 sample theme packs in assets/themes/")
+
+    ash_cur = make_arrow_cur(fill=(28, 28, 28, 255), border_rgba=(224, 224, 224, 255))
+    ash_widgets = {
+        "enabled": True,
+        "grid_size": 16,
+        "items": [
+            {
+                "id": f"ash-{kind}",
+                "kind": kind,
+                "enabled": True,
+                "x": 32,
+                "y": 32 + idx * 112,
+                "width": 240,
+                "height": 96,
+                "scale": 1.0,
+                "opacity": 0.92,
+                "font_family": "Consolas",
+                "font_size": 22.0,
+                "text_color": "#E0E0E0",
+                "background_color": "#121212DC",
+                "accent_color": "#9E9E9E",
+                "snap_to_grid": True,
+                "click_through": False,
+                "custom_text": "ash",
+            }
+            for idx, kind in enumerate(["clock", "cpu", "ram", "network"])
+        ],
+    }
+    build_pack(
+        "ash-monochrome",
+        "Ash Monochrome",
+        "theme68",
+        "Monochrome dark obsidian workspace (#121212 / #626262 / #E0E0E0) with HUD widgets and matte cursor.",
+        "balanced",
+        False,
+        "#626262",
+        make_gradient_png(1920, 1080, (8, 8, 8), (18, 18, 18), (64, 38, 40)),
+        None,
+        ash_cur,
+        ash_widgets,
+    )
+    print("Generated 4 sample theme packs in assets/themes/")
 
 
 if __name__ == "__main__":

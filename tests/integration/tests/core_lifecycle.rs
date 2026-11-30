@@ -168,6 +168,7 @@ mod windows_core_tests {
                 assert!(ids.contains(&"nord-midnight"));
                 assert!(ids.contains(&"solar-daylight"));
                 assert!(ids.contains(&"cyber-slate"));
+                assert!(ids.contains(&"ash-monochrome"));
             }
             other => panic!("unexpected themes payload: {other:?}"),
         }
