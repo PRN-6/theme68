@@ -273,4 +273,45 @@ describe("theme68 Dashboard", () => {
       expect(screen.getByRole("alert")).toHaveTextContent("Pipe disconnected")
     );
   });
+
+  it("supports keyboard sidebar navigation, theme library actions, and settings persistence", async () => {
+    const api = createFakeApi();
+    vi.mocked(api.getSnapshot).mockImplementation(async () => ({
+      ...createTestSnapshot(await api.getConfig()),
+      themes: [
+        {
+          id: "nord-midnight",
+          name: "Nord Midnight",
+          author: "theme68",
+          description: "Arctic slate theme",
+          version: "1.0.0",
+          schema_version: 1,
+          preview_image_path: null,
+          enabled_modules: ["wallpaper", "appearance"],
+          performance_profile: "balanced",
+          is_active: false,
+          built_in: true,
+        },
+      ],
+    }));
+
+    render(<App api={api} pollIntervalMs={60_000} />);
+    await waitFor(() => expect(screen.getByText("Overview", { selector: "h2" })).toBeInTheDocument());
+
+    const overviewNav = screen.getByRole("button", { name: "Overview" });
+    fireEvent.keyDown(overviewNav, { key: "ArrowDown" });
+    expect(screen.getByRole("heading", { name: "Theme Library" })).toBeInTheDocument();
+    expect(screen.getByText("Nord Midnight")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(api.applyTheme).toHaveBeenCalledWith("nord-midnight"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const startupCheckbox = screen.getByLabelText(/Start theme68-core automatically/i);
+    fireEvent.click(startupCheckbox);
+    await waitFor(() => expect(api.setStartupEnabled).toHaveBeenCalledWith(true));
+
+    fireEvent.click(screen.getByLabelText(/Toggle dashboard color theme/i));
+    expect(document.documentElement.dataset.theme).toBe("light");
+  });
 });

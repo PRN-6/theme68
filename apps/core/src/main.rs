@@ -27,6 +27,7 @@ struct LaunchOptions {
     open_dashboard: bool,
     route: Option<String>,
     smoke_exit_ms: Option<u64>,
+    restore_defaults_and_exit: bool,
 }
 
 #[cfg(windows)]
@@ -36,6 +37,7 @@ fn parse_args() -> LaunchOptions {
         open_dashboard: false,
         route: None,
         smoke_exit_ms: None,
+        restore_defaults_and_exit: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -48,6 +50,7 @@ fn parse_args() -> LaunchOptions {
                     opts.smoke_exit_ms = val.parse::<u64>().ok();
                 }
             }
+            "--restore-defaults-and-exit" => opts.restore_defaults_and_exit = true,
             _ => {}
         }
     }
@@ -96,6 +99,13 @@ fn run() -> theme68_common::Result<()> {
     let paths = AppPaths::resolve_default()?;
     paths.ensure_dirs()?;
     init_logging(&paths);
+
+    if opts.restore_defaults_and_exit {
+        let mut rt = engine::CoreRuntime::initialize(paths)?;
+        rt.restore_windows_defaults()?;
+        rt.shutdown();
+        return Ok(());
+    }
 
     let sid_suffix = current_user_sid_string().unwrap_or_else(|_| "user".to_string());
     let mutex_name = format!("Local\\theme68-core-{sid_suffix}");

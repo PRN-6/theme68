@@ -121,9 +121,75 @@ mod windows_core_tests {
             other => panic!("unexpected themes payload: {other:?}"),
         }
 
+        // Verify duplicate + export + delete theme lifecycle over IPC without mutating user desktop.
+        let dup_id = format!("test-dup-{}", std::process::id());
+        let dup_resp = client
+            .send(&IpcRequest::new(
+                5,
+                IpcCommand::DuplicateTheme {
+                    source_theme_id: "solar-daylight".to_string(),
+                    new_theme_id: dup_id.clone(),
+                    new_name: "Test Duplicate".to_string(),
+                },
+            ))
+            .unwrap();
+        assert!(dup_resp.ok, "duplicate failed: {:?}", dup_resp.error);
+
+        let export_file = std::env::temp_dir().join(format!("{dup_id}.theme68"));
+        let export_resp = client
+            .send(&IpcRequest::new(
+                6,
+                IpcCommand::ExportTheme {
+                    theme_id: dup_id.clone(),
+                    destination_path: export_file.to_string_lossy().to_string(),
+                },
+            ))
+            .unwrap();
+        assert!(export_resp.ok, "export failed: {:?}", export_resp.error);
+        assert!(export_file.exists());
+
+        let del_resp = client
+            .send(&IpcRequest::new(
+                7,
+                IpcCommand::DeleteTheme {
+                    theme_id: dup_id.clone(),
+                },
+            ))
+            .unwrap();
+        assert!(del_resp.ok);
+
+        let import_resp = client
+            .send(&IpcRequest::new(
+                8,
+                IpcCommand::ImportTheme {
+                    archive_path: export_file.to_string_lossy().to_string(),
+                },
+            ))
+            .unwrap();
+        assert!(import_resp.ok, "re-import failed: {:?}", import_resp.error);
+        let _ = client.send(&IpcRequest::new(
+            9,
+            IpcCommand::DeleteTheme { theme_id: dup_id },
+        ));
+        let _ = std::fs::remove_file(&export_file);
+
+        // Verify pause/resume & performance profile switching over IPC.
+        let pause_resp = client
+            .send(&IpcRequest::new(10, IpcCommand::PauseAnimations))
+            .unwrap();
+        assert!(pause_resp.ok);
+        let paused_snap = client
+            .send(&IpcRequest::new(11, IpcCommand::GetSnapshot))
+            .unwrap();
+        match paused_snap.payload.unwrap() {
+            IpcPayload::Snapshot { snapshot } => assert!(snapshot.animations_paused),
+            other => panic!("unexpected payload: {other:?}"),
+        }
+        let _ = client.send(&IpcRequest::new(12, IpcCommand::ResumeAnimations));
+
         // Request graceful shutdown via IPC.
         let shutdown_resp = client
-            .send(&IpcRequest::new(5, IpcCommand::ShutdownCore))
+            .send(&IpcRequest::new(13, IpcCommand::ShutdownCore))
             .unwrap();
         assert!(shutdown_resp.ok);
 

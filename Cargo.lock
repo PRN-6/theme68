@@ -3482,6 +3482,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "theme68-performance-tests"
+version = "0.1.0"
+dependencies = [
+ "theme68-common",
+ "theme68-configuration",
+ "theme68-mod-effects",
+ "theme68-performance",
+ "theme68-renderer",
+ "theme68-theme-engine",
+]
+
+[[package]]
 name = "theme68-renderer"
 version = "0.1.0"
 dependencies = [
@@ -3504,6 +3516,19 @@ dependencies = [
  "tracing",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "theme68-security-tests"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "theme68-common",
+ "theme68-configuration",
+ "theme68-ipc",
+ "theme68-security",
+ "theme68-theme-engine",
+ "zip",
 ]
 
 [[package]]

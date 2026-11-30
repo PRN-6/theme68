@@ -1,0 +1,15 @@
+[package]
+name = "theme68-performance-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+theme68-common.workspace = true
+theme68-configuration.workspace = true
+theme68-mod-effects.workspace = true
+theme68-performance.workspace = true
+theme68-renderer.workspace = true
+theme68-theme-engine.workspace = true
