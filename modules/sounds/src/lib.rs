@@ -29,7 +29,10 @@ impl SoundsModule {
     }
 
     pub fn preview_wav(wav_path: &Path) -> Result<()> {
-        let bytes = std::fs::read(wav_path)?;
+        let bytes = theme68_security::read_bounded(
+            wav_path,
+            theme68_security::ArchiveSecurityLimits::default().max_entry_bytes,
+        )?;
         validate_asset_bytes(wav_path, &bytes, AssetKind::Sound)?;
         #[cfg(windows)]
         {
@@ -75,14 +78,17 @@ impl CustomizationModule for SoundsModule {
                 )));
             }
             let wav = Path::new(&ev.wav_path);
-            let bytes = std::fs::read(wav)?;
+            let bytes = theme68_security::read_bounded(
+                wav,
+                theme68_security::ArchiveSecurityLimits::default().max_entry_bytes,
+            )?;
             validate_asset_bytes(wav, &bytes, AssetKind::Sound)?;
         }
 
         {
             let mut j = self.journal.lock().unwrap();
             for ev in &config.modules.sounds.events {
-                j.record_sound_baseline(&ev.event_name, self.backend.as_ref())?;
+                j.record_sound_baseline(&ev.event_name, &ev.wav_path, self.backend.as_ref())?;
             }
             j.save(&self.journal_path)?;
         }

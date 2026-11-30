@@ -12,7 +12,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const CMD_OPEN_DASHBOARD: u32 = 1001;
 const CMD_PAUSE_ANIMATIONS: u32 = 1002;
 const CMD_RESUME_ANIMATIONS: u32 = 1003;
-const CMD_ENABLE_PERFORMANCE_MODE: u32 = 1004;
+const CMD_ECO: u32 = 1004;
+const CMD_BALANCED: u32 = 1010;
+const CMD_ULTRA: u32 = 1011;
 const CMD_ENABLE_GAMING_MODE: u32 = 1005;
 const CMD_RESTORE_DEFAULTS: u32 = 1006;
 const CMD_START_WITH_WINDOWS: u32 = 1007;
@@ -27,7 +29,7 @@ pub enum TrayAction {
     SwitchTheme(String),
     PauseAnimations,
     ResumeAnimations,
-    TogglePerformanceMode,
+    SetProfile(PerformanceProfile),
     ToggleGamingMode,
     RestoreDefaultWindowsAppearance,
     ToggleStartWithWindows,
@@ -109,12 +111,16 @@ pub fn show_tray_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayA
             }
         }
         let submenu_title = to_wide_null("Quick Theme Switcher");
-        let _ = AppendMenuW(
+        if AppendMenuW(
             root,
             MF_POPUP,
             theme_submenu.0 as usize,
             PCWSTR(submenu_title.as_ptr()),
-        );
+        )
+        .is_err()
+        {
+            let _ = DestroyMenu(theme_submenu);
+        }
 
         append_sep(root);
 
@@ -144,18 +150,18 @@ pub fn show_tray_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayA
 
         append_sep(root);
 
-        let perf_flags = if state.profile == PerformanceProfile::Eco {
-            MF_STRING | MF_CHECKED
-        } else {
-            MF_STRING
-        };
-        append_string(
-            root,
-            CMD_ENABLE_PERFORMANCE_MODE as usize,
-            "Enable Performance Mode",
-            perf_flags,
-        );
-
+        for (cmd, profile, label) in [
+            (CMD_ECO, PerformanceProfile::Eco, "Eco Mode"),
+            (CMD_BALANCED, PerformanceProfile::Balanced, "Balanced Mode"),
+            (CMD_ULTRA, PerformanceProfile::Ultra, "Ultra Mode"),
+        ] {
+            let flags = if state.profile == profile {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            };
+            append_string(root, cmd as usize, label, flags);
+        }
         let gaming_flags = if state.profile == PerformanceProfile::Gaming {
             MF_STRING | MF_CHECKED
         } else {
@@ -218,7 +224,9 @@ pub fn show_tray_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayA
             CMD_OPEN_DASHBOARD => Some(TrayAction::OpenDashboard),
             CMD_PAUSE_ANIMATIONS => Some(TrayAction::PauseAnimations),
             CMD_RESUME_ANIMATIONS => Some(TrayAction::ResumeAnimations),
-            CMD_ENABLE_PERFORMANCE_MODE => Some(TrayAction::TogglePerformanceMode),
+            CMD_ECO => Some(TrayAction::SetProfile(PerformanceProfile::Eco)),
+            CMD_BALANCED => Some(TrayAction::SetProfile(PerformanceProfile::Balanced)),
+            CMD_ULTRA => Some(TrayAction::SetProfile(PerformanceProfile::Ultra)),
             CMD_ENABLE_GAMING_MODE => Some(TrayAction::ToggleGamingMode),
             CMD_RESTORE_DEFAULTS => Some(TrayAction::RestoreDefaultWindowsAppearance),
             CMD_START_WITH_WINDOWS => Some(TrayAction::ToggleStartWithWindows),

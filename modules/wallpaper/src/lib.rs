@@ -46,11 +46,14 @@ impl WallpaperModule {
         {
             return Ok(());
         }
-        let bytes = std::fs::read(path)?;
+        let bytes = theme68_security::read_bounded(
+            path,
+            theme68_security::ArchiveSecurityLimits::default().max_entry_bytes,
+        )?;
         validate_asset_bytes(path, &bytes, AssetKind::Image)?;
         {
             let mut j = self.journal.lock().unwrap();
-            j.record_wallpaper_baseline(self.backend.as_ref())?;
+            j.record_wallpaper_baseline(Some(path), self.backend.as_ref())?;
             j.save(&self.journal_path)?;
         }
         self.backend.set_wallpaper(path, fit)?;
@@ -135,14 +138,17 @@ impl CustomizationModule for WallpaperModule {
             self.apply_validated_static(&target, wp.fit)?;
         } else if !wp.per_monitor.is_empty() {
             let mut j = self.journal.lock().unwrap();
-            j.record_wallpaper_baseline(self.backend.as_ref())?;
+            j.record_wallpaper_baseline(None, self.backend.as_ref())?;
             j.save(&self.journal_path)?;
         }
 
         #[cfg(windows)]
         for entry in &wp.per_monitor {
             let img = Path::new(&entry.image_path);
-            let bytes = std::fs::read(img)?;
+            let bytes = theme68_security::read_bounded(
+                img,
+                theme68_security::ArchiveSecurityLimits::default().max_entry_bytes,
+            )?;
             validate_asset_bytes(img, &bytes, AssetKind::Image)?;
             theme68_windows_integration::set_monitor_wallpaper(&entry.monitor_id, img, entry.fit)?;
         }

@@ -38,7 +38,7 @@ pub struct OverlayDesiredState {
 /// Manages lazy startup, adaptive frame rendering, and complete resource teardown
 /// of native Direct2D transparent desktop overlays (widgets, companions, effects).
 pub struct OverlayHostManager {
-    desired: Arc<Mutex<OverlayDesiredState>>,
+    desired: Arc<Mutex<Arc<OverlayDesiredState>>>,
     stop_flag: Arc<AtomicBool>,
     renderer_bytes: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
@@ -47,7 +47,7 @@ pub struct OverlayHostManager {
 impl OverlayHostManager {
     pub fn new(initial: OverlayDesiredState) -> Self {
         Self {
-            desired: Arc::new(Mutex::new(initial)),
+            desired: Arc::new(Mutex::new(Arc::new(initial))),
             stop_flag: Arc::new(AtomicBool::new(false)),
             renderer_bytes: Arc::new(AtomicU64::new(0)),
             worker: None,
@@ -61,8 +61,14 @@ impl OverlayHostManager {
     /// Synchronizes desired visual state; starts the overlay thread lazily when needed
     /// and shuts down/releases all Direct2D/D3D11/WIC resources when inactive.
     pub fn sync(&mut self, next: OverlayDesiredState) {
-        let should_run = needs_overlay_host(&next.config) && !next.paused;
-        *self.desired.lock().unwrap() = next;
+        let should_run =
+            needs_overlay_host(&next.config) && !next.paused && next.effective_fps_cap > 0;
+        if should_run {
+            *self.desired.lock().unwrap() = Arc::new(next);
+            if let Some(worker) = &self.worker {
+                worker.thread().unpark();
+            }
+        }
 
         if should_run && self.worker.is_none() {
             self.stop_flag.store(false, Ordering::SeqCst);
@@ -89,6 +95,7 @@ impl OverlayHostManager {
     pub fn stop(&mut self) {
         self.stop_flag.store(true, Ordering::SeqCst);
         if let Some(handle) = self.worker.take() {
+            handle.thread().unpark();
             let _ = handle.join();
             info!("Stopped Direct2D overlay host and released graphics resources.");
         }
@@ -130,7 +137,7 @@ struct CompanionOverlaySlot {
 }
 
 fn run_overlay_loop(
-    desired: Arc<Mutex<OverlayDesiredState>>,
+    desired: Arc<Mutex<Arc<OverlayDesiredState>>>,
     stop: Arc<AtomicBool>,
     renderer_bytes: Arc<AtomicU64>,
 ) {
@@ -150,6 +157,8 @@ fn run_overlay_loop(
     let mut particle_sys = ParticleSystem::new(240);
     let mut last_widget_tick = Instant::now() - Duration::from_secs(2);
 
+    let mut geometry_state = Arc::clone(&desired.lock().unwrap());
+    let mut work_area = primary_work_area();
     while !stop.load(Ordering::SeqCst) {
         // Drain any Win32 window messages belonging to overlay windows owned by this thread.
         unsafe {
@@ -178,22 +187,25 @@ fn run_overlay_loop(
         let state = desired.lock().unwrap().clone();
         scheduler.set_paused(state.paused);
 
-        let work_area = primary_work_area();
         let target_fps = compute_target_fps(&state);
         scheduler.set_target_fps(target_fps);
 
         let now = Instant::now();
         if let Some(wait) = scheduler.next_wait(now) {
             if !wait.is_zero() {
-                thread::sleep(wait.min(Duration::from_millis(50)));
+                thread::park_timeout(wait.min(Duration::from_millis(50)));
                 continue;
             }
         } else {
             // Nothing animated; sleep gently without burning CPU until state/config changes.
-            thread::sleep(Duration::from_millis(200));
+            thread::park();
             continue;
         }
 
+        if !Arc::ptr_eq(&geometry_state, &state) {
+            work_area = primary_work_area();
+            geometry_state = Arc::clone(&state);
+        }
         let dt = scheduler.record_frame_presented(now);
         let cursor = read_cursor_pos();
 

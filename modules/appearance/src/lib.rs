@@ -55,36 +55,44 @@ impl CustomizationModule for AppearanceModule {
         let app = &config.modules.appearance;
         {
             let mut j = self.journal.lock().unwrap();
-            if app.apps_light_theme.is_some() {
+            if let Some(value) = app.apps_light_theme {
                 j.record_dword_baseline(
                     r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|AppsUseLightTheme",
+                    u32::from(value),
                     || self.backend.get_apps_light_theme(),
                 )?;
             }
-            if app.system_light_theme.is_some() {
+            if let Some(value) = app.system_light_theme {
                 j.record_dword_baseline(
                     r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|SystemUsesLightTheme",
+                    u32::from(value),
                     || self.backend.get_system_light_theme(),
                 )?;
             }
-            if app.transparency_enabled.is_some() {
+            if let Some(value) = app.transparency_enabled {
                 j.record_dword_baseline(
                     r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize|EnableTransparency",
+                    u32::from(value),
                     || self.backend.get_enable_transparency(),
                 )?;
             }
-            if app.accent_color_hex.is_some() {
-                j.record_dword_baseline(r"Software\Microsoft\Windows\DWM|AccentColor", || {
-                    self.backend.get_dwm_accent_color()
-                })?;
+            if let Some(hex) = &app.accent_color_hex {
+                let (abgr, argb) = theme68_common::accent_dwords(hex)?;
+                j.record_dword_baseline(
+                    r"Software\Microsoft\Windows\DWM|AccentColor",
+                    abgr,
+                    || self.backend.get_dwm_accent_color(),
+                )?;
                 j.record_dword_baseline(
                     r"Software\Microsoft\Windows\DWM|ColorizationColor",
+                    argb,
                     || self.backend.get_dwm_colorization_color(),
                 )?;
             }
-            if app.show_desktop_icons.is_some() {
+            if let Some(value) = app.show_desktop_icons {
                 j.record_dword_baseline(
                     r"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel|{59031a47-3f72-44a7-89c5-5595fe6b30ee}",
+                    u32::from(!value),
                     || self.backend.get_desktop_icon_hidden(),
                 )?;
             }

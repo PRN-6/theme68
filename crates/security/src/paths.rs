@@ -140,6 +140,28 @@ pub fn safe_join_under(base: &Path, untrusted_rel: &str) -> Result<PathBuf> {
     Ok(joined)
 }
 
+/// Reject symbolic links and Windows reparse points during a theme directory walk.
+pub fn reject_link(path: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(Theme68Error::Security(format!(
+                "reparse point in theme: {}",
+                path.display()
+            )));
+        }
+    }
+    if meta.file_type().is_symlink() {
+        return Err(Theme68Error::Security(format!(
+            "link in theme: {}",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 fn is_windows_reserved_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
     WINDOWS_RESERVED_NAMES

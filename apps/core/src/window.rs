@@ -9,9 +9,13 @@ use tracing::{error, info, warn};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, POWERBROADCAST_SETTING,
+};
 use windows::Win32::System::RemoteDesktop::{
     WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
 };
+use windows::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetWindowLongPtrW, KillTimer, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
@@ -22,6 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_OVERLAPPED,
 };
 
+const WM_ENVIRONMENT_CHANGED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 203;
 const TIMER_ENV_CHECK_ID: usize = 1;
 const TIMER_SMOKE_EXIT_ID: usize = 2;
 const WTS_SESSION_LOCK: u32 = 0x7;
@@ -67,11 +72,11 @@ pub fn run_message_loop(
         let taskbar_created_msg = RegisterWindowMessageW(PCWSTR(taskbar_created_wide.as_ptr()));
 
         let initial_tooltip = runtime.lock().unwrap().tray_tooltip();
-        let boxed_runtime = Box::into_raw(Box::new(PendingInit {
+        let pending = PendingInit {
             runtime: Arc::clone(&runtime),
             taskbar_created_msg,
             initial_tooltip,
-        }));
+        };
 
         let title = to_wide_null("theme68 Core Engine");
         let hwnd = CreateWindowExW(
@@ -86,14 +91,19 @@ pub fn run_message_loop(
             None,
             Some(HMENU::default()),
             Some(hinstance.into()),
-            Some(boxed_runtime.cast()),
+            Some(std::ptr::from_ref(&pending).cast()),
         )
-        .map_err(|e| {
-            let _ = Box::from_raw(boxed_runtime);
-            Theme68Error::Windows(format!("CreateWindowExW failed: {e}"))
-        })?;
+        .map_err(|e| Theme68Error::Windows(format!("CreateWindowExW failed: {e}")))?;
 
         runtime.lock().unwrap().main_hwnd = hwnd.0 as isize;
+        let display_notification = RegisterPowerSettingNotification(
+            windows::Win32::Foundation::HANDLE(hwnd.0),
+            &GUID_SESSION_DISPLAY_STATUS,
+            windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE,
+        );
+        if let Err(err) = &display_notification {
+            warn!("Display notifications unavailable: {err}");
+        }
         let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
         let _ = SetTimer(Some(hwnd), TIMER_ENV_CHECK_ID, 2000, None);
         if let Some(ms) = smoke_exit_ms {
@@ -108,12 +118,24 @@ pub fn run_message_loop(
         }
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        let result = loop {
+            match GetMessageW(&mut msg, None, 0, 0).0 {
+                -1 => {
+                    break Err(Theme68Error::Windows(format!(
+                        "GetMessageW failed: {}",
+                        std::io::Error::last_os_error()
+                    )))
+                }
+                0 => break Ok(()),
+                _ => {}
+            }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        };
+        if let Ok(handle) = display_notification {
+            let _ = UnregisterPowerSettingNotification(handle);
         }
-
-        Ok(())
+        result
     }
 }
 
@@ -132,7 +154,8 @@ unsafe extern "system" fn window_proc(
     if msg == WM_CREATE {
         let cs = &*(lparam.0 as *const CREATESTRUCTW);
         if !cs.lpCreateParams.is_null() {
-            let pending = Box::from_raw(cs.lpCreateParams.cast::<PendingInit>());
+            // CreateWindowExW delivers WM_CREATE synchronously on this thread.
+            let pending = &*cs.lpCreateParams.cast::<PendingInit>();
             match TrayController::new(hwnd, &pending.initial_tooltip) {
                 Ok(mut tray) => {
                     if let Err(err) = tray.install() {
@@ -141,7 +164,7 @@ unsafe extern "system" fn window_proc(
                         );
                     }
                     let ctx = Box::new(WindowContext {
-                        runtime: pending.runtime,
+                        runtime: Arc::clone(&pending.runtime),
                         tray,
                         taskbar_created_msg: pending.taskbar_created_msg,
                     });
@@ -149,6 +172,7 @@ unsafe extern "system" fn window_proc(
                 }
                 Err(err) => {
                     error!("Failed to load tray icon resource: {err}");
+                    return LRESULT(-1);
                 }
             }
         }
@@ -158,6 +182,29 @@ unsafe extern "system" fn window_proc(
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut WindowContext;
     if ptr.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    // TrackPopupMenuEx pumps nested messages. Keep the runtime alive independently
+    // of the window, which can be destroyed while the menu is open.
+    if msg == WM_TRAY_CALLBACK {
+        let runtime = Arc::clone(&(*ptr).runtime);
+        let menu_state = runtime.lock().unwrap().tray_menu_state();
+        if let Some(action) = TrayController::handle_tray_message(hwnd, wparam, lparam, &menu_state)
+        {
+            if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 && handle_tray_action(&runtime, action) {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_SETTINGCHANGE {
+        // Windows may send this synchronously during a journalled registry update.
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+            Some(hwnd),
+            WM_ENVIRONMENT_CHANGED,
+            WPARAM(0),
+            LPARAM(0),
+        );
+        return LRESULT(0);
     }
     let ctx = &mut *ptr;
 
@@ -170,16 +217,6 @@ unsafe extern "system" fn window_proc(
     }
 
     match msg {
-        WM_TRAY_CALLBACK => {
-            let menu_state = ctx.runtime.lock().unwrap().tray_menu_state();
-            if let Some(action) = ctx.tray.handle_tray_message(wparam, lparam, &menu_state) {
-                let should_exit = handle_tray_action(&ctx.runtime, action);
-                if should_exit {
-                    let _ = DestroyWindow(hwnd);
-                }
-            }
-            LRESULT(0)
-        }
         WM_CORE_REFRESH_TRAY => {
             let tip = ctx.runtime.lock().unwrap().tray_tooltip();
             ctx.tray.set_tooltip(&tip);
@@ -229,15 +266,28 @@ unsafe extern "system" fn window_proc(
                     rt.display_off = true;
                     rt.refresh_environment_and_metrics();
                 }
-                PBT_APMRESUMEAUTOMATIC | PBT_APMPOWERSTATUSCHANGE | PBT_POWERSETTINGCHANGE => {
+                PBT_APMRESUMEAUTOMATIC => {
                     rt.display_off = false;
                     rt.refresh_environment_and_metrics();
+                }
+                PBT_APMPOWERSTATUSCHANGE => rt.refresh_environment_and_metrics(),
+                PBT_POWERSETTINGCHANGE if lparam.0 != 0 => {
+                    let setting = lparam.0 as *const POWERBROADCAST_SETTING;
+                    if (*setting).PowerSetting == GUID_SESSION_DISPLAY_STATUS
+                        && (*setting).DataLength == 4
+                    {
+                        let data = std::ptr::addr_of!((*setting).Data)
+                            .cast::<u32>()
+                            .read_unaligned();
+                        rt.display_off = data == 0;
+                        rt.refresh_environment_and_metrics();
+                    }
                 }
                 _ => {}
             }
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_ENVIRONMENT_CHANGED => {
             ctx.runtime
                 .lock()
                 .unwrap()

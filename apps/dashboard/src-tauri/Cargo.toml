@@ -9,6 +9,9 @@ license.workspace = true
 name = "theme68-ui"
 path = "src/main.rs"
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2.8.0", features = [] }
 

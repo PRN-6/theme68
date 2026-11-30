@@ -36,6 +36,18 @@ SetCompressor /SOLID lzma
 
 !insertmacro MUI_LANGUAGE "English"
 
+!macro CheckBinaryClosed NAME
+  IfFileExists "$INSTDIR\${NAME}" 0 done_${NAME}
+  check_${NAME}:
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\${NAME}", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+  StrCmp $0 -1 0 available_${NAME}
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close the theme68 dashboard and choose Exit theme68 in the tray, then retry. Setup needs exclusive access to ${NAME}." /SD IDCANCEL IDRETRY check_${NAME}
+  Abort
+  available_${NAME}:
+  System::Call 'kernel32::CloseHandle(p r0)'
+  done_${NAME}:
+!macroend
+
 Section "theme68 Core & Dashboard (Required)" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
@@ -49,9 +61,8 @@ Section "theme68 Core & Dashboard (Required)" SecMain
     MessageBox MB_OK|MB_ICONINFORMATION "Microsoft Edge WebView2 Runtime was not detected. theme68-core will work in the tray, and you can install Evergreen WebView2 from Microsoft to open the dashboard."
   ${EndIf}
 
-  ; Stop running instances cleanly before overwriting binaries
-  nsExec::Exec 'taskkill /IM theme68-ui.exe /T /F'
-  nsExec::Exec 'taskkill /IM theme68-core.exe /T /F'
+  !insertmacro CheckBinaryClosed "theme68-ui.exe"
+  !insertmacro CheckBinaryClosed "theme68-core.exe"
 
   File "..\target\release\theme68-core.exe"
   File "..\target\release\theme68-ui.exe"
@@ -88,12 +99,20 @@ Section /o "Desktop Shortcut" SecDesktop
   CreateShortcut "$DESKTOP\theme68.lnk" "$INSTDIR\theme68-ui.exe" "" "$INSTDIR\assets\icons\theme68.ico"
 SectionEnd
 
+Section /o "Start the background engine at sign-in"
+  WriteRegStr HKCU "${RUN_KEY}" "theme68" '"$INSTDIR\theme68-core.exe" --startup'
+SectionEnd
+
 Section "Uninstall"
-  nsExec::Exec 'taskkill /IM theme68-ui.exe /T /F'
-  nsExec::Exec 'taskkill /IM theme68-core.exe /T /F'
+  !insertmacro CheckBinaryClosed "theme68-ui.exe"
+  !insertmacro CheckBinaryClosed "theme68-core.exe"
 
   ; Always remove startup registration on uninstall
-  DeleteRegValue HKCU "${RUN_KEY}" "theme68"
+  ReadRegStr $1 HKCU "${RUN_KEY}" "theme68"
+  ${If} $1 == '"$INSTDIR\theme68-core.exe" --startup'
+  ${OrIf} $1 == '"$INSTDIR\theme68-core.exe" --startup --open-dashboard'
+    DeleteRegValue HKCU "${RUN_KEY}" "theme68"
+  ${EndIf}
 
   ; Offer restoration of Windows settings recorded in theme68's restoration journal
   MessageBox MB_YESNO|MB_ICONQUESTION "Restore original Windows wallpaper, appearance, cursor, and sound settings modified by theme68?" IDNO SkipRestore
@@ -106,8 +125,39 @@ Section "Uninstall"
   KeepUserData:
 
   Delete "$DESKTOP\theme68.lnk"
-  RMDir /r "$SMPROGRAMS\${APP_NAME}"
-  RMDir /r "$INSTDIR\assets"
+  Delete "$SMPROGRAMS\${APP_NAME}\theme68 Dashboard.lnk"
+  Delete "$SMPROGRAMS\${APP_NAME}\theme68 Background Engine.lnk"
+  Delete "$SMPROGRAMS\${APP_NAME}\Uninstall theme68.lnk"
+  RMDir "$SMPROGRAMS\${APP_NAME}"
+  Delete "$INSTDIR\assets\characters\pixel-fox.png"
+  Delete "$INSTDIR\assets\icons\theme68.ico"
+  Delete "$INSTDIR\assets\icons\theme68.png"
+  Delete "$INSTDIR\assets\themes\cyber-slate\assets\arrow.cur"
+  Delete "$INSTDIR\assets\themes\cyber-slate\assets\notify.wav"
+  Delete "$INSTDIR\assets\themes\cyber-slate\assets\wallpaper.png"
+  Delete "$INSTDIR\assets\themes\cyber-slate\theme.json"
+  Delete "$INSTDIR\assets\themes\cyber-slate.theme68"
+  Delete "$INSTDIR\assets\themes\nord-midnight\assets\notify.wav"
+  Delete "$INSTDIR\assets\themes\nord-midnight\assets\wallpaper.png"
+  Delete "$INSTDIR\assets\themes\nord-midnight\theme.json"
+  Delete "$INSTDIR\assets\themes\nord-midnight.theme68"
+  Delete "$INSTDIR\assets\themes\solar-daylight\assets\wallpaper.png"
+  Delete "$INSTDIR\assets\themes\solar-daylight\theme.json"
+  Delete "$INSTDIR\assets\themes\solar-daylight.theme68"
+  Delete "$INSTDIR\assets\wallpapers\cyber-slate.png"
+  Delete "$INSTDIR\assets\wallpapers\nord-midnight.png"
+  Delete "$INSTDIR\assets\wallpapers\solar-daylight.png"
+  RMDir "$INSTDIR\assets\themes\cyber-slate\assets"
+  RMDir "$INSTDIR\assets\themes\nord-midnight\assets"
+  RMDir "$INSTDIR\assets\themes\solar-daylight\assets"
+  RMDir "$INSTDIR\assets\themes\cyber-slate"
+  RMDir "$INSTDIR\assets\themes\nord-midnight"
+  RMDir "$INSTDIR\assets\themes\solar-daylight"
+  RMDir "$INSTDIR\assets\characters"
+  RMDir "$INSTDIR\assets\icons"
+  RMDir "$INSTDIR\assets\themes"
+  RMDir "$INSTDIR\assets\wallpapers"
+  RMDir "$INSTDIR\assets"
   Delete "$INSTDIR\theme68-core.exe"
   Delete "$INSTDIR\theme68-ui.exe"
   Delete "$INSTDIR\README.md"

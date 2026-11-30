@@ -15,6 +15,27 @@ const DISALLOWED_EXTENSIONS: &[&str] = &[
     "wsf", "wsh", "msi", "msp", "lnk", "reg", "hta", "com", "pif",
 ];
 
+/// Read a data file with an enforced byte limit, including files that grow during the read.
+pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > limit {
+        return Err(Theme68Error::Security(format!(
+            "{} exceeds {limit} bytes",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(Theme68Error::Security(format!(
+            "{} exceeds {limit} bytes",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
 /// Checks that the file extension is permitted for `kind` and never executable/script content.
 pub fn validate_asset_extension(path: &Path, kind: AssetKind) -> Result<String> {
     let ext = path

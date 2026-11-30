@@ -9,11 +9,20 @@ $coreExe = Join-Path $releaseDir "theme68-core.exe"
 $uiExe = Join-Path $releaseDir "theme68-ui.exe"
 
 if (!(Test-Path $coreExe) -or !(Test-Path $uiExe)) {
-    throw "Release binaries missing. Run: cargo build --release --bin theme68-core --bin theme68-ui"
+    throw "Release binaries missing. Run: cargo build --release --workspace --features theme68-ui/custom-protocol"
 }
 
 $staging = Join-Path $OutDir "theme68-portable-win64"
-if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
+if (Test-Path -LiteralPath $staging) {
+    $resolved = (Resolve-Path -LiteralPath $staging).Path
+    $parent = (Resolve-Path -LiteralPath $OutDir).Path
+    if ([IO.Path]::GetDirectoryName($resolved) -ne $parent -or
+        [IO.Path]::GetFileName($resolved) -ne 'theme68-portable-win64' -or
+        ((Get-Item -LiteralPath $resolved).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unexpected portable staging location.'
+    }
+    Remove-Item -LiteralPath $resolved -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
 Copy-Item $coreExe $staging

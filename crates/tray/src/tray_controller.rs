@@ -68,7 +68,11 @@ impl TrayController {
 
     /// Updates the tray icon tooltip text dynamically.
     pub fn set_tooltip(&mut self, tooltip: &str) {
-        self.tooltip = tooltip.to_string();
+        if self.tooltip == tooltip {
+            return;
+        }
+        self.tooltip.clear();
+        self.tooltip.push_str(tooltip);
         if !self.installed {
             return;
         }
@@ -80,7 +84,7 @@ impl TrayController {
 
     /// Handles `WM_TRAY_CALLBACK` messages from the Windows taskbar.
     pub fn handle_tray_message(
-        &self,
+        hwnd: HWND,
         _wparam: WPARAM,
         lparam: LPARAM,
         state: &TrayMenuState,
@@ -91,7 +95,7 @@ impl TrayController {
             WM_LBUTTONDBLCLK | WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => {
                 Some(TrayAction::OpenDashboard)
             }
-            WM_CONTEXTMENU => show_tray_context_menu(self.hwnd, state),
+            WM_CONTEXTMENU => show_tray_context_menu(hwnd, state),
             _ => None,
         }
     }

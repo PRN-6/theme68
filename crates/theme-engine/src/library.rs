@@ -1,5 +1,5 @@
 use crate::archive::{export_theme_archive, import_theme_archive};
-use crate::manifest::{migrate_manifest_json, ThemeAssetEntry, ThemeAssetKind, ThemeManifest};
+use crate::manifest::{migrate_manifest_json, ThemeAssetEntry, ThemeManifest};
 use std::fs;
 use std::path::{Path, PathBuf};
 use theme68_common::{
@@ -143,44 +143,39 @@ impl ThemeLibrary {
             )));
         }
 
-        let assets_dir = target_dir.join("assets");
-        fs::create_dir_all(&assets_dir)?;
+        let staging = super::archive::new_staging(&self.user_themes_dir)?;
+        let assets_dir = staging.path().join("assets");
+        fs::create_dir(&assets_dir)?;
 
         let mut mod_cfg = config.modules.clone();
         let mut assets = Vec::new();
-        let mut copy_asset = |path_opt: &mut Option<String>, kind: ThemeAssetKind| -> Result<()> {
-            if let Some(src_str) = path_opt.clone() {
-                let src = PathBuf::from(&src_str);
-                if src.exists() {
-                    let bytes = fs::read(&src)?;
-                    validate_asset_bytes(&src, &bytes, AssetKind::from(kind))?;
-                    let fname = src
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .ok_or_else(|| Theme68Error::Validation("invalid asset filename".into()))?;
-                    let rel = format!("assets/{fname}");
-                    write_atomic(&target_dir.join(&rel), &bytes)?;
-                    assets.push(ThemeAssetEntry {
-                        relative_path: rel.clone(),
-                        kind,
-                        sha256: sha256_hex(&bytes),
-                        size_bytes: bytes.len() as u64,
-                    });
-                    *path_opt = Some(rel);
-                } else {
-                    *path_opt = None;
+        let limits = ArchiveSecurityLimits::default();
+        let mut remaining = limits.max_total_uncompressed_bytes;
+        let mut seen = std::collections::HashSet::new();
+        crate::manifest::map_asset_paths(&mut mod_cfg, |source, kind| {
+            let src = Path::new(source);
+            let bytes = theme68_security::read_bounded(src, limits.max_entry_bytes)?;
+            validate_asset_bytes(src, &bytes, AssetKind::from(kind))?;
+            let digest = sha256_hex(&bytes);
+            let ext = theme68_security::validate_asset_extension(src, kind.into())?;
+            let rel = format!("assets/{digest}.{ext}");
+            if seen.insert(rel.clone()) {
+                remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| {
+                    Theme68Error::Validation("theme assets exceed pack budget".into())
+                })?;
+                if seen.len() >= limits.max_entries {
+                    return Err(Theme68Error::Validation("too many theme assets".into()));
                 }
+                write_atomic(&staging.path().join(&rel), &bytes)?;
+                assets.push(ThemeAssetEntry {
+                    relative_path: rel.clone(),
+                    kind,
+                    sha256: digest,
+                    size_bytes: bytes.len() as u64,
+                });
             }
-            Ok(())
-        };
-
-        copy_asset(&mut mod_cfg.wallpaper.static_path, ThemeAssetKind::Image)?;
-        copy_asset(&mut mod_cfg.wallpaper.light_path, ThemeAssetKind::Image)?;
-        copy_asset(&mut mod_cfg.wallpaper.dark_path, ThemeAssetKind::Image)?;
-        copy_asset(&mut mod_cfg.cursor.roles.arrow, ThemeAssetKind::Cursor)?;
-        copy_asset(&mut mod_cfg.cursor.roles.hand, ThemeAssetKind::Cursor)?;
-        copy_asset(&mut mod_cfg.cursor.roles.ibeam, ThemeAssetKind::Cursor)?;
-        copy_asset(&mut mod_cfg.cursor.roles.wait, ThemeAssetKind::Cursor)?;
+            Ok(rel)
+        })?;
 
         let enabled_modules: Vec<ModuleId> = ModuleId::ALL
             .into_iter()
@@ -204,11 +199,12 @@ impl ThemeLibrary {
             assets,
         };
 
-        manifest.validate(&target_dir)?;
+        manifest.validate(staging.path())?;
         write_atomic(
-            &target_dir.join(MANIFEST_FILENAME),
+            &staging.path().join(MANIFEST_FILENAME),
             &serde_json::to_vec_pretty(&manifest)?,
         )?;
+        fs::rename(staging.path(), &target_dir)?;
         Ok(manifest)
     }
 
@@ -226,14 +222,16 @@ impl ThemeLibrary {
                 "theme '{new_id}' already exists"
             )));
         }
-        copy_dir_recursive(&src_dir, &dest_dir)?;
+        let staging = super::archive::new_staging(&self.user_themes_dir)?;
+        copy_dir_recursive(&src_dir, staging.path())?;
         manifest.id = new_id.to_string();
         manifest.name = new_name.trim().to_string();
-        manifest.validate(&dest_dir)?;
+        manifest.validate(staging.path())?;
         write_atomic(
-            &dest_dir.join(MANIFEST_FILENAME),
+            &staging.path().join(MANIFEST_FILENAME),
             &serde_json::to_vec_pretty(&manifest)?,
         )?;
+        fs::rename(staging.path(), &dest_dir)?;
         Ok(manifest)
     }
 
@@ -274,18 +272,24 @@ impl ThemeLibrary {
 }
 
 fn load_manifest_from_dir(dir: &Path) -> Result<ThemeManifest> {
-    let bytes = fs::read(dir.join(MANIFEST_FILENAME))?;
+    theme68_security::reject_link(dir)?;
+    let path = dir.join(MANIFEST_FILENAME);
+    theme68_security::reject_link(&path)?;
+    let bytes =
+        theme68_security::read_bounded(&path, ArchiveSecurityLimits::default().max_entry_bytes)?;
     let manifest = migrate_manifest_json(&bytes)?;
     manifest.validate(dir)?;
     Ok(manifest)
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    theme68_security::reject_link(src)?;
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let p = entry.path();
         let target = dst.join(entry.file_name());
+        theme68_security::reject_link(&p)?;
         if p.is_dir() {
             copy_dir_recursive(&p, &target)?;
         } else {
