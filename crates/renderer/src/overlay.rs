@@ -6,11 +6,11 @@ use theme68_windows_integration::to_wide_null;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1DCRenderTarget, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_DC_INITIALIZE_MODE_COPY, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -21,6 +21,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
+use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SetWindowPos,
@@ -28,7 +29,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 
 #[derive(Debug, Clone)]
 pub struct OverlayWindowConfig {
@@ -151,7 +151,11 @@ impl LayeredOverlaySurface {
                 .BindDC(mem_dc, &bind_rect)
                 .map_err(|e| Theme68Error::Windows(format!("D2D BindDC failed: {e}")))?;
 
-            let insert_after = if cfg.topmost { HWND_TOPMOST } else { HWND_BOTTOM };
+            let insert_after = if cfg.topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_BOTTOM
+            };
             let _ = SetWindowPos(
                 hwnd,
                 Some(insert_after),
@@ -280,7 +284,9 @@ impl LayeredOverlaySurface {
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let dib = CreateDIBSection(Some(self.mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-                .map_err(|e| Theme68Error::Windows(format!("resize CreateDIBSection failed: {e}")))?;
+                .map_err(|e| {
+                    Theme68Error::Windows(format!("resize CreateDIBSection failed: {e}"))
+                })?;
             self.old_obj = SelectObject(self.mem_dc, HGDIOBJ(dib.0));
             self.dib = dib;
             self.width = w;
@@ -430,7 +436,6 @@ pub fn draw_particle_circle(
     radius: f32,
     color: ColorRgba,
 ) -> Result<()> {
-    use windows::Win32::Graphics::Direct2D::Common::D2D1_ELLIPSE;
     unsafe {
         let brush = rt
             .CreateSolidColorBrush(
@@ -445,7 +450,7 @@ pub fn draw_particle_circle(
             .map_err(|e| Theme68Error::Windows(e.to_string()))?;
         rt.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
+                point: windows_numerics::Vector2 { X: cx, Y: cy },
                 radiusX: radius,
                 radiusY: radius,
             },
@@ -464,4 +469,92 @@ unsafe extern "system" fn overlay_wndproc(
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-pub fn _keep_unused_const(_: D2D1_DC_INITIALIZE_MODE_COPY) {}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wic::decode_image_with_wic;
+    use std::path::Path;
+
+    #[test]
+    fn renders_d2d_panel_dwrite_text_and_wic_sprite_onto_layered_surface() {
+        let gfx = GraphicsContext::initialize().unwrap();
+        let surface = LayeredOverlaySurface::create(
+            &gfx,
+            &OverlayWindowConfig {
+                x: -4000,
+                y: -4000,
+                width: 200,
+                height: 120,
+                click_through: true,
+                topmost: false,
+            },
+            "theme68_test_overlay",
+        )
+        .unwrap();
+
+        let sprite_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("assets")
+            .join("characters")
+            .join("pixel-fox.png");
+        let bmp = if sprite_path.exists() {
+            let decoded = decode_image_with_wic(&sprite_path).unwrap();
+            Some(surface.upload_bitmap(&decoded).unwrap())
+        } else {
+            None
+        };
+
+        surface
+            .render_and_present(-4000, -4000, |rt| {
+                draw_rounded_panel(
+                    rt,
+                    D2D_RECT_F {
+                        left: 1.0,
+                        top: 1.0,
+                        right: 199.0,
+                        bottom: 119.0,
+                    },
+                    12.0,
+                    ColorRgba::new(0.06, 0.09, 0.16, 0.85),
+                    ColorRgba::new(0.22, 0.74, 0.97, 0.6),
+                )?;
+                draw_dwrite_text(
+                    rt,
+                    &gfx,
+                    "theme68",
+                    "Segoe UI",
+                    18.0,
+                    D2D_RECT_F {
+                        left: 12.0,
+                        top: 12.0,
+                        right: 180.0,
+                        bottom: 60.0,
+                    },
+                    ColorRgba::new(0.95, 0.97, 1.0, 1.0),
+                )?;
+                draw_particle_circle(rt, 150.0, 80.0, 6.0, ColorRgba::new(0.22, 0.74, 0.97, 0.9))?;
+                if let Some(ref b) = bmp {
+                    draw_bitmap_frame(
+                        rt,
+                        b,
+                        D2D_RECT_F {
+                            left: 12.0,
+                            top: 52.0,
+                            right: 76.0,
+                            bottom: 116.0,
+                        },
+                        D2D_RECT_F {
+                            left: 0.0,
+                            top: 0.0,
+                            right: 64.0,
+                            bottom: 64.0,
+                        },
+                        1.0,
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}

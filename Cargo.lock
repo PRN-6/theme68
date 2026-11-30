@@ -3325,11 +3325,15 @@ dependencies = [
  "theme68-configuration",
  "theme68-ipc",
  "theme68-mod-appearance",
+ "theme68-mod-companions",
  "theme68-mod-cursor",
+ "theme68-mod-effects",
  "theme68-mod-sounds",
  "theme68-mod-taskbar",
  "theme68-mod-wallpaper",
+ "theme68-mod-widgets",
  "theme68-module-api",
+ "theme68-renderer",
  "theme68-security",
  "theme68-theme-engine",
  "theme68-tray",
@@ -3377,6 +3381,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "theme68-mod-companions"
+version = "0.1.0"
+dependencies = [
+ "theme68-common",
+ "theme68-configuration",
+ "theme68-module-api",
+ "theme68-renderer",
+ "theme68-security",
+ "tracing",
+]
+
+[[package]]
 name = "theme68-mod-cursor"
 version = "0.1.0"
 dependencies = [
@@ -3385,6 +3401,16 @@ dependencies = [
  "theme68-module-api",
  "theme68-security",
  "theme68-theme-engine",
+ "tracing",
+]
+
+[[package]]
+name = "theme68-mod-effects"
+version = "0.1.0"
+dependencies = [
+ "theme68-common",
+ "theme68-configuration",
+ "theme68-module-api",
  "tracing",
 ]
 
@@ -3426,12 +3452,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "theme68-mod-widgets"
+version = "0.1.0"
+dependencies = [
+ "theme68-common",
+ "theme68-configuration",
+ "theme68-module-api",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "theme68-module-api"
 version = "0.1.0"
 dependencies = [
  "theme68-common",
  "theme68-configuration",
  "tracing",
+]
+
+[[package]]
+name = "theme68-renderer"
+version = "0.1.0"
+dependencies = [
+ "theme68-common",
+ "theme68-security",
+ "theme68-windows-integration",
+ "tracing",
+ "windows",
+ "windows-core",
+ "windows-numerics",
 ]
 
 [[package]]

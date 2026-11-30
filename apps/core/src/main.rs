@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod engine;
 #[cfg(windows)]
+mod overlay_host;
+#[cfg(windows)]
 mod window;
 
 #[cfg(windows)]

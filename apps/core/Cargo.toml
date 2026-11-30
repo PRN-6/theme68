@@ -14,11 +14,15 @@ theme68-common.workspace = true
 theme68-configuration.workspace = true
 theme68-ipc.workspace = true
 theme68-mod-appearance.workspace = true
+theme68-mod-companions.workspace = true
 theme68-mod-cursor.workspace = true
+theme68-mod-effects.workspace = true
 theme68-mod-sounds.workspace = true
 theme68-mod-taskbar.workspace = true
 theme68-mod-wallpaper.workspace = true
+theme68-mod-widgets.workspace = true
 theme68-module-api.workspace = true
+theme68-renderer.workspace = true
 theme68-security.workspace = true
 theme68-theme-engine.workspace = true
 theme68-tray.workspace = true
@@ -29,6 +33,8 @@ tracing-subscriber.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
   "Win32_Foundation",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
   "Win32_System_LibraryLoader",
   "Win32_System_RemoteDesktop",
   "Win32_UI_WindowsAndMessaging",

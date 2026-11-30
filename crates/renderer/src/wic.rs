@@ -5,9 +5,9 @@ use theme68_security::{validate_asset_bytes, AssetKind};
 use theme68_windows_integration::to_wide_null;
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder,
-    IWICFormatConverter, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapPaletteTypeMedianCut, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder, IWICFormatConverter,
+    IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapPaletteTypeMedianCut,
+    WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -87,7 +87,9 @@ impl TextureCache {
                 break;
             };
             if let Some(removed) = self.entries.remove(&oldest_key) {
-                self.used_bytes = self.used_bytes.saturating_sub(removed.image.pixels_pbgra.len());
+                self.used_bytes = self
+                    .used_bytes
+                    .saturating_sub(removed.image.pixels_pbgra.len());
             }
         }
 
@@ -112,9 +114,8 @@ pub fn decode_image_with_wic(path: &Path) -> Result<DecodedImage> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| {
-                Theme68Error::Windows(format!("WIC factory creation failed: {e}"))
-            })?;
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| Theme68Error::Windows(format!("WIC factory creation failed: {e}")))?;
 
         let decoder: IWICBitmapDecoder = factory
             .CreateDecoderFromFilename(
@@ -156,12 +157,13 @@ pub fn decode_image_with_wic(path: &Path) -> Result<DecodedImage> {
             )
             .map_err(|e| Theme68Error::Windows(format!("WIC Initialize converter failed: {e}")))?;
 
-        let stride = width.checked_mul(4).ok_or_else(|| {
-            Theme68Error::Security("image stride overflow".to_string())
-        })?;
-        let total = stride.checked_mul(height).ok_or_else(|| {
-            Theme68Error::Security("image buffer size overflow".to_string())
-        })? as usize;
+        let stride = width
+            .checked_mul(4)
+            .ok_or_else(|| Theme68Error::Security("image stride overflow".to_string()))?;
+        let total = stride
+            .checked_mul(height)
+            .ok_or_else(|| Theme68Error::Security("image buffer size overflow".to_string()))?
+            as usize;
 
         let mut pixels_pbgra = vec![0u8; total];
         converter

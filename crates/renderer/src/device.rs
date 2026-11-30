@@ -4,8 +4,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory1, D2D1_FACTORY_OPTIONS, D2D1_FACTORY_TYPE_SINGLE_THREADED,
 };
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0,
-    D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
+    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -65,7 +65,9 @@ impl GraphicsContext {
                     None,
                     Some(&mut d3d_context),
                 )
-                .map_err(|e| Theme68Error::Windows(format!("D3D11CreateDevice(WARP) failed: {e}")))?;
+                .map_err(|e| {
+                    Theme68Error::Windows(format!("D3D11CreateDevice(WARP) failed: {e}"))
+                })?;
             }
 
             let d2d_factory: ID2D1Factory1 = D2D1CreateFactory(

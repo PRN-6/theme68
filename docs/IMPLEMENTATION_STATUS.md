@@ -42,6 +42,21 @@ Last Updated: 2026-11-30
   - `modules/sounds`: Validated `.wav` scheme mapping + async `PlaySoundW` preview.
 - **Sample Theme Packs (`assets/themes/`)**: Built `nord-midnight`, `solar-daylight`, and `cyber-slate` with original PNG wallpapers, `.cur` cursor, `.wav` chime, and `.theme68` archives.
 
+## Phase 3 — Native Direct2D/D3D11/WIC Renderer, Companions, Widgets, and Effects (Completed)
+
+### Implemented
+- **`crates/renderer`**:
+  - `GraphicsContext`: Lazily initializes D3D11 (with automatic WARP fallback), Direct2D 1.1, and DirectWrite, plus GPU device-loss recovery (`GetDeviceRemovedReason`).
+  - `wic::TextureCache`: Windows Imaging Component (`IWICImagingFactory`) image decoding into `32bppPBGRA` with a bounded 16 MiB LRU memory cache.
+  - `LayeredOverlaySurface`: Transparent `WS_EX_LAYERED` per-pixel alpha Win32 windows driven by `ID2D1DCRenderTarget` + `UpdateLayeredWindow`, supporting rounded Fluent panels, DirectWrite typography, sprite sheet sub-rectangle rendering, and particles.
+  - `AdaptiveFrameScheduler`: Completely suspends frame rendering (`next_wait() == None`) when paused or at 0 FPS, and tracks skipped frames when behind budget.
+  - `workerw`: Safe opt-in `WorkerW` probe behind desktop icons with static fallback.
+- **Visual Modules**:
+  - `modules/desktop-companions`: State machine (`Idle`, `Walking`, `Running`, `Sleeping`, `Dragging`), cursor interaction, work-area confinement, per-character FPS limits, click-through mode, and built-in `assets/characters/pixel-fox.png` sprite sheet.
+  - `modules/widgets`: All 11 widget kinds (`Clock`, `Date`, `Calendar`, `Cpu`, `Ram`, `Gpu`, `Battery`, `Storage`, `Network`, `CustomText`, `Weather`) fed from a single shared `SystemMetrics` snapshot, grid snapping, and honest `"Unavailable"` / offline states.
+  - `modules/desktop-effects`: Pre-allocated zero-allocation particle pool (`MouseParticles`, `CursorTrails`, `AmbientDust`, `SeasonalSnow`, `SeasonalSakura`) with quality scaling and battery pause.
+- **`apps/core/src/overlay_host.rs`**: Lazy overlay thread created only when visual modules are active and completely torn down (releasing D2D/D3D11/WIC resources) when disabled or paused.
+
 ### Remaining Phases
 - **Phase 1B**: Separate Tauri 2 + React + TypeScript + Tailwind CSS dashboard (`theme68-ui.exe`) with clean termination on close while core continues running.
 - **Phase 2**: `.theme68` archive theme engine, transactional Windows restoration journal, static/slideshow/light-dark wallpapers, appearance, cursors, sounds, and taskbar modules.

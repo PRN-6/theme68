@@ -1,3 +1,4 @@
+use crate::overlay_host::{OverlayDesiredState, OverlayHostManager};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -8,10 +9,13 @@ use theme68_common::{
 use theme68_configuration::{AppConfig, ConfigStore};
 use theme68_ipc::{IpcCommand, IpcPayload, IpcRequest, IpcResponse};
 use theme68_mod_appearance::AppearanceModule;
+use theme68_mod_companions::DesktopCompanionsModule;
 use theme68_mod_cursor::CursorModule;
+use theme68_mod_effects::DesktopEffectsModule;
 use theme68_mod_sounds::SoundsModule;
 use theme68_mod_taskbar::TaskbarModule;
 use theme68_mod_wallpaper::WallpaperModule;
+use theme68_mod_widgets::WidgetsModule;
 use theme68_module_api::{set_module_enabled_in_config, ModuleContext, ModuleRegistry};
 use theme68_theme_engine::{
     LiveWindowsBackend, ThemeLibrary, WindowsChangeJournal, WindowsSettingsBackend,
@@ -39,6 +43,9 @@ pub struct CoreRuntime {
     pub theme_library: ThemeLibrary,
     pub windows_backend: Arc<dyn WindowsSettingsBackend>,
     pub journal: Arc<Mutex<WindowsChangeJournal>>,
+    pub overlay_host: OverlayHostManager,
+    pub last_metrics: theme68_common::SystemMetrics,
+    pub default_companion_sprite: Option<PathBuf>,
     pub animations_paused: bool,
     pub user_paused: bool,
     pub session_locked: bool,
@@ -83,6 +90,15 @@ impl CoreRuntime {
             journal_path,
         );
 
+        let default_companion_sprite = find_default_companion_sprite(&paths.exe_dir);
+        let overlay_host = OverlayHostManager::new(OverlayDesiredState {
+            config: outcome.config.clone(),
+            metrics: initial_metrics.clone(),
+            paused: false,
+            effective_fps_cap: outcome.config.performance.balanced_fps_cap,
+            default_companion_sprite: default_companion_sprite.clone(),
+        });
+
         let mut rt = Self {
             paths,
             config_store,
@@ -93,6 +109,9 @@ impl CoreRuntime {
             theme_library,
             windows_backend,
             journal,
+            overlay_host,
+            last_metrics: initial_metrics,
+            default_companion_sprite,
             animations_paused: false,
             user_paused: false,
             session_locked: false,
@@ -122,6 +141,18 @@ impl CoreRuntime {
     pub fn sync_modules(&mut self) {
         let ctx = self.module_context();
         self.module_registry.sync_with_config(&ctx, &self.config);
+        self.sync_overlay_host();
+    }
+
+    pub fn sync_overlay_host(&mut self) {
+        let power = self.evaluate_power_state_only();
+        self.overlay_host.sync(OverlayDesiredState {
+            config: self.config.clone(),
+            metrics: self.last_metrics.clone(),
+            paused: power.animations_paused || self.animations_paused,
+            effective_fps_cap: power.effective_fps_cap,
+            default_companion_sprite: self.default_companion_sprite.clone(),
+        });
     }
 
     pub fn evaluate_power_state_only(&self) -> EffectivePowerState {
@@ -185,6 +216,11 @@ impl CoreRuntime {
             let ctx = self.module_context();
             self.module_registry.resume_all(&ctx, &self.config);
         }
+        let renderer_bytes = self.overlay_host.cached_bytes();
+        self.last_metrics = self
+            .metrics_collector
+            .sample(self.dashboard_pid, renderer_bytes);
+        self.sync_overlay_host();
     }
 
     pub fn snapshot(&mut self) -> EngineStateSnapshot {
@@ -193,7 +229,11 @@ impl CoreRuntime {
                 self.dashboard_pid = None;
             }
         }
-        let metrics = self.metrics_collector.sample(self.dashboard_pid, 0);
+        let renderer_bytes = self.overlay_host.cached_bytes();
+        let metrics = self
+            .metrics_collector
+            .sample(self.dashboard_pid, renderer_bytes);
+        self.last_metrics = metrics.clone();
         let mut power_state = self.evaluate_power_state_only();
         power_state.cpu_pressure =
             metrics.cpu_usage_percent >= self.config.performance.cpu_pressure_threshold;
@@ -452,8 +492,22 @@ impl CoreRuntime {
 
     pub fn shutdown(&mut self) {
         info!("Shutting down theme68-core modules.");
+        self.overlay_host.stop();
         self.module_registry.unload_all();
     }
+}
+
+fn find_default_companion_sprite(exe_dir: &Path) -> Option<PathBuf> {
+    for ancestor in exe_dir.ancestors().take(5) {
+        let candidate = ancestor
+            .join("assets")
+            .join("characters")
+            .join("pixel-fox.png");
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 fn register_builtin_modules(
@@ -552,6 +606,27 @@ fn register_builtin_modules(
             },
         );
     }
+    registry.register(
+        ModuleId::DesktopCompanions,
+        "Desktop Companions",
+        "Interactive animated desktop characters with state machines and FPS limits",
+        false,
+        || Box::new(DesktopCompanionsModule::new()),
+    );
+    registry.register(
+        ModuleId::Widgets,
+        "Desktop Widgets",
+        "Lightweight clock, date, calendar, system stats, and custom text overlays",
+        false,
+        || Box::new(WidgetsModule::new()),
+    );
+    registry.register(
+        ModuleId::DesktopEffects,
+        "Desktop Effects",
+        "Configurable mouse particles, cursor trails, and ambient desktop effects",
+        false,
+        || Box::new(DesktopEffectsModule::new()),
+    );
 }
 
 pub fn handle_tray_action(runtime: &Arc<Mutex<CoreRuntime>>, action: TrayAction) -> bool {
@@ -646,7 +721,8 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
         }
         IpcCommand::GetMetrics => {
             let dash_pid = rt.dashboard_pid;
-            let metrics = rt.metrics_collector.sample(dash_pid, 0);
+            let r_bytes = rt.overlay_host.cached_bytes();
+            let metrics = rt.metrics_collector.sample(dash_pid, r_bytes);
             IpcResponse::success(req_id, IpcPayload::Metrics { metrics })
         }
         IpcCommand::GetConfig => IpcResponse::success(

@@ -1,0 +1,12 @@
+[package]
+name = "theme68-mod-effects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+theme68-common.workspace = true
+theme68-configuration.workspace = true
+theme68-module-api.workspace = true
+tracing.workspace = true

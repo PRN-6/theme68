@@ -41,14 +41,7 @@ pub fn probe_workerw_host() -> WorkerWProbeResult {
         let mut found_worker: isize = 0;
         unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
             let defview_w = to_wide_null("SHELLDLL_DefView");
-            if FindWindowExW(
-                Some(hwnd),
-                None,
-                PCWSTR(defview_w.as_ptr()),
-                PCWSTR::null(),
-            )
-            .is_ok()
-            {
+            if FindWindowExW(Some(hwnd), None, PCWSTR(defview_w.as_ptr()), PCWSTR::null()).is_ok() {
                 let worker_w = to_wide_null("WorkerW");
                 if let Ok(worker) =
                     FindWindowExW(None, Some(hwnd), PCWSTR(worker_w.as_ptr()), PCWSTR::null())
@@ -60,7 +53,10 @@ pub fn probe_workerw_host() -> WorkerWProbeResult {
             BOOL(1)
         }
 
-        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut found_worker as *mut isize as isize));
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM(&mut found_worker as *mut isize as isize),
+        );
 
         if found_worker != 0 {
             WorkerWProbeResult {
@@ -72,7 +68,9 @@ pub fn probe_workerw_host() -> WorkerWProbeResult {
             WorkerWProbeResult {
                 supported: false,
                 host_hwnd: None,
-                reason: "WorkerW layer unavailable on this Windows shell layout; static fallback active".to_string(),
+                reason:
+                    "WorkerW layer unavailable on this Windows shell layout; static fallback active"
+                        .to_string(),
             }
         }
     }
