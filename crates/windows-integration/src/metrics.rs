@@ -42,6 +42,9 @@ struct PdhGpuProbe {
     primed: bool,
 }
 
+// SAFETY: PDH handles are exclusively accessed while serialized behind a Mutex or single owner.
+unsafe impl Send for PdhGpuProbe {}
+
 impl PdhGpuProbe {
     fn try_new() -> Option<Self> {
         unsafe {
@@ -368,7 +371,9 @@ fn query_primary_gpu_name() -> Option<String> {
             .iter()
             .position(|&c| c == 0)
             .unwrap_or(desc.Description.len());
-        let name = String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
+        let name = String::from_utf16_lossy(&desc.Description[..end])
+            .trim()
+            .to_string();
         if name.is_empty() {
             None
         } else {

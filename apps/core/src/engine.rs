@@ -126,7 +126,7 @@ impl CoreRuntime {
             effective_profile,
             animations_paused: pause_reason.is_some() || self.animations_paused,
             pause_reason,
-            fullscreen_detected: self.fullscreen_detected,
+            fullscreen_app_detected: self.fullscreen_detected,
             session_locked: self.session_locked,
             display_off: self.display_off,
             desktop_visible: !self.fullscreen_detected && !self.session_locked && !self.display_off,
@@ -184,7 +184,8 @@ impl CoreRuntime {
             power_state.effective_fps_cap = self.config.performance.eco_fps_cap;
         }
 
-        let startup_enabled = is_startup_enabled().unwrap_or(self.config.general.start_with_windows);
+        let startup_enabled =
+            is_startup_enabled().unwrap_or(self.config.general.start_with_windows);
         let themes = self.list_themes();
         let active_theme_name = self
             .config
@@ -229,7 +230,8 @@ impl CoreRuntime {
             .active_theme_id
             .as_ref()
             .and_then(|id| themes.iter().find(|t| &t.id == id).map(|t| t.name.clone()));
-        let startup_enabled = is_startup_enabled().unwrap_or(self.config.general.start_with_windows);
+        let startup_enabled =
+            is_startup_enabled().unwrap_or(self.config.general.start_with_windows);
         TrayMenuState {
             active_theme_id: self.config.general.active_theme_id.clone(),
             active_theme_name,
@@ -271,7 +273,11 @@ impl CoreRuntime {
 
     pub fn set_startup(&mut self, enabled: bool) -> Result<()> {
         let core_exe = std::env::current_exe().unwrap_or_else(|_| self.paths.core_executable());
-        set_startup_enabled(enabled, &core_exe, self.config.general.launch_dashboard_on_startup)?;
+        set_startup_enabled(
+            enabled,
+            &core_exe,
+            self.config.general.launch_dashboard_on_startup,
+        )?;
         self.config.general.start_with_windows = enabled;
         self.config_store.save(&self.config)?;
         self.post_refresh_tray();
@@ -302,7 +308,10 @@ impl CoreRuntime {
         }
 
         let pid = spawn_detached_executable(&ui_exe, &args)?;
-        info!("Launched theme68-ui.exe (PID {pid}) from {}", ui_exe.display());
+        info!(
+            "Launched theme68-ui.exe (PID {pid}) from {}",
+            ui_exe.display()
+        );
         self.dashboard_pid = Some(pid);
         Ok(())
     }
@@ -474,7 +483,8 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
                     rt.dashboard_pid = None;
                 }
             }
-            let metrics = rt.metrics_collector.sample(rt.dashboard_pid, 0);
+            let dash_pid = rt.dashboard_pid;
+            let metrics = rt.metrics_collector.sample(dash_pid, 0);
             IpcResponse::success(req_id, IpcPayload::Metrics { metrics })
         }
         IpcCommand::GetConfig => IpcResponse::success(

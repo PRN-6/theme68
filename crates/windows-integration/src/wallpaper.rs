@@ -82,10 +82,14 @@ pub fn set_static_wallpaper(image_path: &Path, fit: WallpaperFitMode) -> Result<
 
     let _com = ComApartmentGuard::enter();
     unsafe {
-        if let Ok(dw) = CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL)
+        if let Ok(dw) =
+            CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL)
         {
             let _ = dw.SetPosition(to_dwpos(fit));
-            if dw.SetWallpaper(PCWSTR::null(), PCWSTR(wide.as_ptr())).is_ok() {
+            if dw
+                .SetWallpaper(PCWSTR::null(), PCWSTR(wide.as_ptr()))
+                .is_ok()
+            {
                 return Ok(());
             }
         }
@@ -130,16 +134,18 @@ pub fn set_monitor_wallpaper(
 
         let target_index = monitor_index_or_id.parse::<u32>().ok();
         for idx in 0..count {
-            let mon_id_pwstr = dw
-                .GetMonitorDevicePathAt(idx)
-                .map_err(|e| Theme68Error::Windows(format!("GetMonitorDevicePathAt failed: {e}")))?;
+            let mon_id_pwstr = dw.GetMonitorDevicePathAt(idx).map_err(|e| {
+                Theme68Error::Windows(format!("GetMonitorDevicePathAt failed: {e}"))
+            })?;
             let mon_id = mon_id_pwstr.to_string().unwrap_or_default();
-            let matched = target_index == Some(idx) || mon_id.eq_ignore_ascii_case(monitor_index_or_id);
+            let matched =
+                target_index == Some(idx) || mon_id.eq_ignore_ascii_case(monitor_index_or_id);
             if matched {
                 let res = dw.SetWallpaper(PCWSTR(mon_id_pwstr.0), PCWSTR(wide_img.as_ptr()));
                 CoTaskMemFree(Some(mon_id_pwstr.0.cast()));
-                return res
-                    .map_err(|e| Theme68Error::Windows(format!("SetWallpaper(monitor) failed: {e}")));
+                return res.map_err(|e| {
+                    Theme68Error::Windows(format!("SetWallpaper(monitor) failed: {e}"))
+                });
             }
             CoTaskMemFree(Some(mon_id_pwstr.0.cast()));
         }

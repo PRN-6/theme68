@@ -1,4 +1,6 @@
-use crate::registry::{hkcu_delete_value, hkcu_read_dword, hkcu_read_string, hkcu_write_dword, hkcu_write_string};
+use crate::registry::{
+    hkcu_delete_value, hkcu_read_dword, hkcu_read_string, hkcu_write_dword, hkcu_write_string,
+};
 use crate::to_wide_null;
 use std::path::Path;
 use theme68_common::{Result, Theme68Error};
@@ -99,16 +101,13 @@ pub fn set_desktop_icons_visible(visible: bool) -> Result<()> {
 /// and reloads system cursors via `SPI_SETCURSORS`.
 pub fn apply_cursor_roles(roles: &[(&str, Option<&str>)]) -> Result<()> {
     for (role_name, path_opt) in roles {
-        match path_opt {
-            Some(path) => {
-                if !Path::new(path).exists() {
-                    return Err(Theme68Error::NotFound(format!(
-                        "cursor file missing for '{role_name}': {path}"
-                    )));
-                }
-                hkcu_write_string(CURSORS_KEY, role_name, path)?;
+        if let Some(path) = path_opt {
+            if !Path::new(path).exists() {
+                return Err(Theme68Error::NotFound(format!(
+                    "cursor file missing for '{role_name}': {path}"
+                )));
             }
-            None => {}
+            hkcu_write_string(CURSORS_KEY, role_name, path)?;
         }
     }
     reload_system_cursors()

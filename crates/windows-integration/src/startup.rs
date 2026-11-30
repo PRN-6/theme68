@@ -29,11 +29,7 @@ pub fn is_startup_enabled() -> Result<bool> {
 }
 
 /// Enables or disables per-user Windows Run startup without requiring UAC elevation.
-pub fn set_startup_enabled(
-    enabled: bool,
-    core_exe: &Path,
-    launch_dashboard: bool,
-) -> Result<()> {
+pub fn set_startup_enabled(enabled: bool, core_exe: &Path, launch_dashboard: bool) -> Result<()> {
     if enabled {
         let cmd = format_startup_command(core_exe, launch_dashboard);
         hkcu_write_string(RUN_SUBKEY, RUN_VALUE_NAME, &cmd)
@@ -75,7 +71,10 @@ mod tests {
     fn formats_and_extracts_startup_commands() {
         let exe = Path::new(r"C:\Program Files\theme68\theme68-core.exe");
         let cmd = format_startup_command(exe, false);
-        assert_eq!(cmd, r#""C:\Program Files\theme68\theme68-core.exe" --startup"#);
+        assert_eq!(
+            cmd,
+            r#""C:\Program Files\theme68\theme68-core.exe" --startup"#
+        );
         assert_eq!(
             extract_executable_path(&cmd),
             r"C:\Program Files\theme68\theme68-core.exe"

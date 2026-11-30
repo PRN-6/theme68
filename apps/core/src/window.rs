@@ -134,7 +134,12 @@ unsafe extern "system" fn window_proc(
         if !cs.lpCreateParams.is_null() {
             let pending = Box::from_raw(cs.lpCreateParams.cast::<PendingInit>());
             match TrayController::new(hwnd, &pending.initial_tooltip) {
-                Ok(tray) => {
+                Ok(mut tray) => {
+                    if let Err(err) = tray.install() {
+                        warn!(
+                            "Initial tray icon registration deferred ({err}); will retry on TaskbarCreated."
+                        );
+                    }
                     let ctx = Box::new(WindowContext {
                         runtime: pending.runtime,
                         tray,
@@ -143,7 +148,7 @@ unsafe extern "system" fn window_proc(
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ctx) as isize);
                 }
                 Err(err) => {
-                    error!("Failed to initialize system tray icon: {err}");
+                    error!("Failed to load tray icon resource: {err}");
                 }
             }
         }
@@ -191,7 +196,10 @@ unsafe extern "system" fn window_proc(
         }
         WM_TIMER => {
             if wparam.0 == TIMER_ENV_CHECK_ID {
-                ctx.runtime.lock().unwrap().refresh_environment_and_metrics();
+                ctx.runtime
+                    .lock()
+                    .unwrap()
+                    .refresh_environment_and_metrics();
                 let tip = ctx.runtime.lock().unwrap().tray_tooltip();
                 ctx.tray.set_tooltip(&tip);
             } else if wparam.0 == TIMER_SMOKE_EXIT_ID {
@@ -230,7 +238,10 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
-            ctx.runtime.lock().unwrap().refresh_environment_and_metrics();
+            ctx.runtime
+                .lock()
+                .unwrap()
+                .refresh_environment_and_metrics();
             LRESULT(0)
         }
         WM_CLOSE => {

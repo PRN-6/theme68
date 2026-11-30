@@ -51,7 +51,9 @@ impl IpcRequest {
                 }
             }
             IpcCommand::ImportTheme { archive_path }
-            | IpcCommand::PreviewSound { wav_path: archive_path } => {
+            | IpcCommand::PreviewSound {
+                wav_path: archive_path,
+            } => {
                 if archive_path.trim().is_empty() || archive_path.len() > 512 {
                     return Err(Theme68Error::Validation("invalid file path".to_string()));
                 }
@@ -75,10 +77,8 @@ impl IpcRequest {
                     ));
                 }
             }
-            IpcCommand::RegisterDashboardPid { pid } => {
-                if *pid == 0 {
-                    return Err(Theme68Error::Validation("PID cannot be 0".to_string()));
-                }
+            IpcCommand::RegisterDashboardPid { pid } if *pid == 0 => {
+                return Err(Theme68Error::Validation("PID cannot be 0".to_string()));
             }
             _ => {}
         }
@@ -189,26 +189,13 @@ impl IpcResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcPayload {
-    Pong {
-        core_pid: u32,
-        core_version: String,
-    },
+    Pong { core_pid: u32, core_version: String },
     Ack,
-    Snapshot {
-        snapshot: Box<EngineStateSnapshot>,
-    },
-    Metrics {
-        metrics: SystemMetrics,
-    },
-    Config {
-        config: Box<AppConfig>,
-    },
-    Themes {
-        themes: Vec<ThemeSummary>,
-    },
-    ThemeSummary {
-        theme: ThemeSummary,
-    },
+    Snapshot { snapshot: Box<EngineStateSnapshot> },
+    Metrics { metrics: SystemMetrics },
+    Config { config: Box<AppConfig> },
+    Themes { themes: Vec<ThemeSummary> },
+    ThemeSummary { theme: ThemeSummary },
 }
 
 /// Encodes a message with a 4-byte little-endian length prefix bounded by [`MAX_IPC_MESSAGE_BYTES`].

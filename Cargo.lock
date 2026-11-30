@@ -325,6 +325,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "theme68-integration-tests"
+version = "0.1.0"
+dependencies = [
+ "theme68-common",
+ "theme68-configuration",
+ "theme68-ipc",
+ "theme68-windows-integration",
+]
+
+[[package]]
 name = "theme68-ipc"
 version = "0.1.0"
 dependencies = [

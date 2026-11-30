@@ -13,12 +13,12 @@ use windows::Win32::Foundation::{
     INVALID_HANDLE_VALUE,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
-    FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING,
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ,
+    FILE_GENERIC_WRITE, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_ACCESS_DUPLEX,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
 
 const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
@@ -28,7 +28,13 @@ pub fn default_pipe_name() -> Result<String> {
     let sid = current_user_sid_string()?;
     let sanitized: String = sid
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     Ok(format!(r"\\.\pipe\theme68-core-{sanitized}"))
 }
@@ -247,10 +253,8 @@ impl NamedPipeClient {
                     Err(err) => {
                         if GetLastError() == ERROR_PIPE_BUSY && attempt < 3 {
                             attempt += 1;
-                            let _ = WaitNamedPipeW(
-                                PCWSTR(pipe_wide.as_ptr()),
-                                self.connect_timeout_ms,
-                            );
+                            let _ =
+                                WaitNamedPipeW(PCWSTR(pipe_wide.as_ptr()), self.connect_timeout_ms);
                             continue;
                         }
                         return Err(Theme68Error::Ipc(format!(

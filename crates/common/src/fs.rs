@@ -25,7 +25,8 @@ pub fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let temp_path: PathBuf = parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
+    let temp_path: PathBuf =
+        parent.join(format!(".{file_name}.{}.{}.tmp", std::process::id(), nonce));
 
     {
         let mut file = File::create(&temp_path)?;

@@ -1,7 +1,7 @@
 use crate::icon::OwnedTrayIcon;
 use crate::menu::{show_tray_context_menu, TrayAction, TrayMenuState};
 use theme68_common::{Result, Theme68Error};
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{GetLastError, HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NIM_SETVERSION, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
@@ -28,27 +28,33 @@ pub struct TrayController {
 impl TrayController {
     pub fn new(hwnd: HWND, initial_tooltip: &str) -> Result<Self> {
         let icon = OwnedTrayIcon::load_embedded()?;
-        let mut controller = Self {
+        Ok(Self {
             hwnd,
             icon,
             installed: false,
             tooltip: initial_tooltip.to_string(),
-        };
-        controller.install()?;
-        Ok(controller)
+        })
+    }
+
+    pub fn is_installed(&self) -> bool {
+        self.installed
     }
 
     /// Registers (or re-registers after Explorer restart) the tray icon with the Windows shell.
     pub fn install(&mut self) -> Result<()> {
-        let mut data = self.build_notify_data(&self.tooltip);
+        let mut data = self.build_notify_data(&self.tooltip, NIF_MESSAGE | NIF_ICON | NIF_TIP);
         unsafe {
             if !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
-                return Err(Theme68Error::Windows(
-                    "Shell_NotifyIconW(NIM_ADD) failed".to_string(),
-                ));
+                let err = GetLastError();
+                return Err(Theme68Error::Windows(format!(
+                    "Shell_NotifyIconW(NIM_ADD) failed (GetLastError={:?})",
+                    err
+                )));
             }
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             let _ = Shell_NotifyIconW(NIM_SETVERSION, &data);
+            data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
         }
         self.installed = true;
         Ok(())
@@ -66,7 +72,7 @@ impl TrayController {
         if !self.installed {
             return;
         }
-        let data = self.build_notify_data(tooltip);
+        let data = self.build_notify_data(tooltip, NIF_TIP | NIF_SHOWTIP);
         unsafe {
             let _ = Shell_NotifyIconW(NIM_MODIFY, &data);
         }
@@ -93,7 +99,7 @@ impl TrayController {
     /// Explicitly removes the tray icon before window destruction.
     pub fn remove(&mut self) {
         if self.installed {
-            let data = self.build_notify_data("");
+            let data = self.build_notify_data("", NIF_MESSAGE);
             unsafe {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &data);
             }
@@ -101,7 +107,11 @@ impl TrayController {
         }
     }
 
-    fn build_notify_data(&self, tooltip: &str) -> NOTIFYICONDATAW {
+    fn build_notify_data(
+        &self,
+        tooltip: &str,
+        u_flags: windows::Win32::UI::Shell::NOTIFY_ICON_DATA_FLAGS,
+    ) -> NOTIFYICONDATAW {
         let mut tip = [0u16; 128];
         for (dst, src) in tip.iter_mut().take(127).zip(tooltip.encode_utf16()) {
             *dst = src;
@@ -111,7 +121,7 @@ impl TrayController {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: self.hwnd,
             uID: TRAY_ICON_ID,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
+            uFlags: u_flags,
             uCallbackMessage: WM_TRAY_CALLBACK,
             hIcon: self.icon.hicon(),
             szTip: tip,

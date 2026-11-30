@@ -37,8 +37,11 @@ impl AppConfig {
             self.performance.ram_pressure_threshold.clamp(50.0, 99.0);
         self.performance.debounce_ms = self.performance.debounce_ms.clamp(250, 15_000);
 
-        self.modules.wallpaper.slideshow_interval_secs =
-            self.modules.wallpaper.slideshow_interval_secs.clamp(10, 86_400);
+        self.modules.wallpaper.slideshow_interval_secs = self
+            .modules
+            .wallpaper
+            .slideshow_interval_secs
+            .clamp(10, 86_400);
         self.modules.wallpaper.animated_fps_cap =
             self.modules.wallpaper.animated_fps_cap.clamp(5, 60);
 
@@ -62,7 +65,7 @@ impl AppConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
     pub start_with_windows: bool,
@@ -72,20 +75,6 @@ pub struct GeneralConfig {
     pub weather_network_opt_in: bool,
     pub weather_location: String,
     pub auto_restore_on_exit: bool,
-}
-
-impl Default for GeneralConfig {
-    fn default() -> Self {
-        Self {
-            start_with_windows: false,
-            launch_dashboard_on_startup: false,
-            active_theme_id: None,
-            enable_experimental_features: false,
-            weather_network_opt_in: false,
-            weather_location: String::new(),
-            auto_restore_on_exit: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -397,7 +386,7 @@ impl Default for DesktopEffectsModuleConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceModuleConfig {
     pub enabled: bool,
@@ -406,17 +395,4 @@ pub struct AppearanceModuleConfig {
     pub accent_color_hex: Option<String>,
     pub transparency_enabled: Option<bool>,
     pub show_desktop_icons: Option<bool>,
-}
-
-impl Default for AppearanceModuleConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            apps_light_theme: None,
-            system_light_theme: None,
-            accent_color_hex: None,
-            transparency_enabled: None,
-            show_desktop_icons: None,
-        }
-    }
 }

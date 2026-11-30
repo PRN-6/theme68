@@ -84,7 +84,9 @@ pub fn sanitize_id(id: &str) -> Result<&str> {
 /// alternate data streams, NUL bytes, and reserved Windows device names.
 pub fn safe_join_under(base: &Path, untrusted_rel: &str) -> Result<PathBuf> {
     if untrusted_rel.is_empty() {
-        return Err(Theme68Error::Security("relative path cannot be empty".to_string()));
+        return Err(Theme68Error::Security(
+            "relative path cannot be empty".to_string(),
+        ));
     }
     if untrusted_rel.contains('\0') || untrusted_rel.contains(':') {
         return Err(Theme68Error::Security(format!(

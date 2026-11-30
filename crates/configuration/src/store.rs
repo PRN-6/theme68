@@ -115,8 +115,9 @@ impl ConfigStore {
 
     fn read_toml(&self, path: &PathBuf) -> Result<AppConfig> {
         let text = fs::read_to_string(path)?;
-        toml::from_str::<AppConfig>(&text)
-            .map_err(|e| Theme68Error::Config(format!("TOML parse error in {}: {e}", path.display())))
+        toml::from_str::<AppConfig>(&text).map_err(|e| {
+            Theme68Error::Config(format!("TOML parse error in {}: {e}", path.display()))
+        })
     }
 
     fn quarantine_corrupt_primary(&self) {

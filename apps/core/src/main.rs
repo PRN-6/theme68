@@ -84,7 +84,9 @@ fn init_logging(paths: &theme68_common::AppPaths) {
 fn run() -> theme68_common::Result<()> {
     use std::sync::{Arc, Mutex};
     use theme68_common::AppPaths;
-    use theme68_ipc::{default_pipe_name, IpcCommand, IpcRequest, NamedPipeClient, NamedPipeServer};
+    use theme68_ipc::{
+        default_pipe_name, IpcCommand, IpcRequest, NamedPipeClient, NamedPipeServer,
+    };
     use theme68_security::current_user_sid_string;
     use theme68_windows_integration::{repair_invalid_startup_entry, SingleInstanceGuard};
 
@@ -123,7 +125,13 @@ fn run() -> theme68_common::Result<()> {
     tracing::info!("theme68-core IPC listening on {pipe_name}");
 
     let open_on_start = opts.open_dashboard
-        || (opts.startup && runtime.lock().unwrap().config.general.launch_dashboard_on_startup);
+        || (opts.startup
+            && runtime
+                .lock()
+                .unwrap()
+                .config
+                .general
+                .launch_dashboard_on_startup);
 
     let exit_res = window::run_message_loop(
         Arc::clone(&runtime),

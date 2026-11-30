@@ -91,10 +91,12 @@ mod tests {
     #[test]
     fn rejects_executables_and_spoofed_extensions() {
         assert!(validate_asset_bytes(Path::new("evil.exe"), b"MZ...", AssetKind::Image).is_err());
-        assert!(
-            validate_asset_bytes(Path::new("fake.png"), b"MZ\x90\x00\x03\x00", AssetKind::Image)
-                .is_err()
-        );
+        assert!(validate_asset_bytes(
+            Path::new("fake.png"),
+            b"MZ\x90\x00\x03\x00",
+            AssetKind::Image
+        )
+        .is_err());
         assert!(validate_asset_bytes(
             Path::new("valid.png"),
             b"\x89PNG\r\n\x1a\n\x00\x00",

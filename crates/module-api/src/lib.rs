@@ -115,9 +115,8 @@ impl ModuleRegistry {
             }
 
             if slot.experimental && !ctx.experimental_allowed {
-                slot.last_error = Some(
-                    "Experimental features are disabled in general settings.".to_string(),
-                );
+                slot.last_error =
+                    Some("Experimental features are disabled in general settings.".to_string());
                 continue;
             }
 

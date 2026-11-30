@@ -1,0 +1,13 @@
+[package]
+name = "theme68-integration-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dev-dependencies]
+theme68-common.workspace = true
+theme68-configuration.workspace = true
+theme68-ipc.workspace = true
+theme68-windows-integration.workspace = true

@@ -34,7 +34,7 @@ pub fn spawn_detached_executable(exe_path: &Path, args: &[&str]) -> Result<u32> 
         .parent()
         .map(|p| to_wide_null(&p.to_string_lossy()));
 
-    let mut si = STARTUPINFOW {
+    let si = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
     };
@@ -52,11 +52,14 @@ pub fn spawn_detached_executable(exe_path: &Path, args: &[&str]) -> Result<u32> 
             working_dir
                 .as_ref()
                 .map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr())),
-            &mut si,
+            &si,
             &mut pi,
         )
         .map_err(|e| {
-            Theme68Error::Windows(format!("CreateProcessW('{}') failed: {e}", exe_path.display()))
+            Theme68Error::Windows(format!(
+                "CreateProcessW('{}') failed: {e}",
+                exe_path.display()
+            ))
         })?;
 
         let pid = pi.dwProcessId;

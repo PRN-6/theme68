@@ -80,7 +80,7 @@ pub fn detect_capabilities(gpu_name_present: bool) -> CapabilitySupport {
         desktop_wallpaper_com_supported: true,
         animated_wallpaper_experimental_available: can_locate_worker_host(),
         taskbar_transparency_supported: build >= 10240,
-        taskbar_blur_experimental_supported: build >= 17763 && build < 26100,
+        taskbar_blur_experimental_supported: (17763..26100).contains(&build),
         gpu_metrics_supported: gpu_name_present,
     }
 }

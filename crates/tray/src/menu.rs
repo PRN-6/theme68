@@ -76,7 +76,12 @@ pub fn show_tray_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayA
         append_string(root, 0, &status_text, MF_STRING | MF_DISABLED | MF_GRAYED);
         append_sep(root);
 
-        append_string(root, CMD_OPEN_DASHBOARD as usize, "Open Dashboard", MF_STRING);
+        append_string(
+            root,
+            CMD_OPEN_DASHBOARD as usize,
+            "Open Dashboard",
+            MF_STRING,
+        );
         let _ = SetMenuDefaultItem(root, CMD_OPEN_DASHBOARD, 0);
 
         // Quick Theme Switcher submenu.
@@ -118,7 +123,12 @@ pub fn show_tray_context_menu(hwnd: HWND, state: &TrayMenuState) -> Option<TrayA
         } else {
             MF_STRING
         };
-        append_string(root, CMD_PAUSE_ANIMATIONS as usize, "Pause Animations", pause_flags);
+        append_string(
+            root,
+            CMD_PAUSE_ANIMATIONS as usize,
+            "Pause Animations",
+            pause_flags,
+        );
 
         let resume_flags = if state.animations_paused {
             MF_STRING

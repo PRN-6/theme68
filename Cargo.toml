@@ -9,6 +9,7 @@ members = [
   "crates/windows-integration",
   "crates/ipc",
   "crates/tray",
+  "tests/integration",
 ]
 
 [workspace.package]
