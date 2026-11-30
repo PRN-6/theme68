@@ -106,9 +106,24 @@ mod windows_core_tests {
             }
         }
 
+        // Verify built-in sample themes are discovered by theme68-core.
+        let list_resp = client
+            .send(&IpcRequest::new(4, IpcCommand::ListThemes))
+            .unwrap();
+        assert!(list_resp.ok);
+        match list_resp.payload.unwrap() {
+            IpcPayload::Themes { themes } => {
+                let ids: Vec<&str> = themes.iter().map(|t| t.id.as_str()).collect();
+                assert!(ids.contains(&"nord-midnight"));
+                assert!(ids.contains(&"solar-daylight"));
+                assert!(ids.contains(&"cyber-slate"));
+            }
+            other => panic!("unexpected themes payload: {other:?}"),
+        }
+
         // Request graceful shutdown via IPC.
         let shutdown_resp = client
-            .send(&IpcRequest::new(4, IpcCommand::ShutdownCore))
+            .send(&IpcRequest::new(5, IpcCommand::ShutdownCore))
             .unwrap();
         assert!(shutdown_resp.ok);
 

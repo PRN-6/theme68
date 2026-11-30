@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "id": "nord-midnight",
+  "name": "Nord Midnight",
+  "author": "theme68",
+  "description": "Arctic slate dark desktop with subtle cyan horizon accent.",
+  "version": "1.0.0",
+  "preview_image": "assets/wallpaper.png",
+  "min_app_version": "0.1.0",
+  "supported_windows": [
+    "win10",
+    "win11"
+  ],
+  "enabled_modules": [
+    "wallpaper",
+    "appearance",
+    "taskbar",
+    "sounds"
+  ],
+  "module_configs": {
+    "wallpaper": {
+      "enabled": true,
+      "mode": "static",
+      "static_path": "assets/wallpaper.png",
+      "fit": "fill"
+    },
+    "taskbar": {
+      "enabled": true,
+      "enable_transparency": true,
+      "color_prevalence": false
+    },
+    "appearance": {
+      "enabled": true,
+      "apps_light_theme": false,
+      "system_light_theme": false,
+      "accent_color_hex": "#88C0D0",
+      "transparency_enabled": true
+    },
+    "sounds": {
+      "enabled": true,
+      "pack_name": "nord-midnight",
+      "events": [
+        {
+          "event_name": "SystemNotification",
+          "wav_path": "assets/notify.wav"
+        }
+      ]
+    },
+    "cursor": {
+      "enabled": false,
+      "pack_name": null,
+      "roles": {
+        "arrow": null,
+        "hand": null,
+        "ibeam": null,
+        "wait": null,
+        "app_starting": null,
+        "crosshair": null,
+        "size_all": null
+      }
+    }
+  },
+  "performance_profile": "balanced",
+  "assets": [
+    {
+      "relative_path": "assets/wallpaper.png",
+      "kind": "image",
+      "sha256": "62ffbd4998064d5fe2d28997f28d79bbd60e8ad9fb70b7a9310c7292bda5303f",
+      "size_bytes": 45434
+    },
+    {
+      "relative_path": "assets/notify.wav",
+      "kind": "sound",
+      "sha256": "bbcaebdf88506e3e5cad355dc1a3a9c49b5194c7731e3e7876d5164384429457",
+      "size_bytes": 22092
+    }
+  ]
+}

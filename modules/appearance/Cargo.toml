@@ -1,0 +1,13 @@
+[package]
+name = "theme68-mod-appearance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+theme68-common.workspace = true
+theme68-configuration.workspace = true
+theme68-module-api.workspace = true
+theme68-theme-engine.workspace = true
+tracing.workspace = true

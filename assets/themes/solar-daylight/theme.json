@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "id": "solar-daylight",
+  "name": "Solar Daylight",
+  "author": "theme68",
+  "description": "Clean light-mode desktop tuned for low battery and daytime readability.",
+  "version": "1.0.0",
+  "preview_image": "assets/wallpaper.png",
+  "min_app_version": "0.1.0",
+  "supported_windows": [
+    "win10",
+    "win11"
+  ],
+  "enabled_modules": [
+    "wallpaper",
+    "appearance",
+    "taskbar"
+  ],
+  "module_configs": {
+    "wallpaper": {
+      "enabled": true,
+      "mode": "static",
+      "static_path": "assets/wallpaper.png",
+      "fit": "fill"
+    },
+    "taskbar": {
+      "enabled": true,
+      "enable_transparency": true,
+      "color_prevalence": false
+    },
+    "appearance": {
+      "enabled": true,
+      "apps_light_theme": true,
+      "system_light_theme": true,
+      "accent_color_hex": "#0284C7",
+      "transparency_enabled": true
+    },
+    "sounds": {
+      "enabled": false,
+      "pack_name": null,
+      "events": []
+    },
+    "cursor": {
+      "enabled": false,
+      "pack_name": null,
+      "roles": {
+        "arrow": null,
+        "hand": null,
+        "ibeam": null,
+        "wait": null,
+        "app_starting": null,
+        "crosshair": null,
+        "size_all": null
+      }
+    }
+  },
+  "performance_profile": "eco",
+  "assets": [
+    {
+      "relative_path": "assets/wallpaper.png",
+      "kind": "image",
+      "sha256": "78e98e1042cde2c1ca389694eb7ed334b71cb1c4670186f395ad89fdd92d2b66",
+      "size_bytes": 31853
+    }
+  ]
+}

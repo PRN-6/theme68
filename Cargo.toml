@@ -10,6 +10,12 @@ members = [
   "crates/windows-integration",
   "crates/ipc",
   "crates/tray",
+  "crates/theme-engine",
+  "modules/wallpaper",
+  "modules/appearance",
+  "modules/taskbar",
+  "modules/cursor",
+  "modules/sounds",
   "tests/integration",
 ]
 
@@ -42,6 +48,12 @@ theme68-module-api = { path = "crates/module-api" }
 theme68-windows-integration = { path = "crates/windows-integration" }
 theme68-ipc = { path = "crates/ipc" }
 theme68-tray = { path = "crates/tray" }
+theme68-theme-engine = { path = "crates/theme-engine" }
+theme68-mod-wallpaper = { path = "modules/wallpaper" }
+theme68-mod-appearance = { path = "modules/appearance" }
+theme68-mod-taskbar = { path = "modules/taskbar" }
+theme68-mod-cursor = { path = "modules/cursor" }
+theme68-mod-sounds = { path = "modules/sounds" }
 
 [profile.release]
 opt-level = 3

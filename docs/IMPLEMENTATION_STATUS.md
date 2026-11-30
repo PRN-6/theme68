@@ -26,6 +26,22 @@ Last Updated: 2026-11-30
   - Frontend `tsc --noEmit`, `vitest run` (2 passed), and `vite build` passed.
   - `tests/integration/tests/core_lifecycle.rs` verified real `theme68-ui.exe` launch, termination, and `theme68-core.exe` survival (`dashboard_running == false`).
 
+## Phase 2 — Theme Engine, Restoration Journal, and System Modules (Completed)
+
+### Implemented
+- **`crates/theme-engine`**:
+  - Declarative `ThemeManifest` validation (`schema_version`, semver checks, asset hashes, path traversal rejection) and schema `v0 -> v1` migration.
+  - Secure `.theme68` ZIP import/export with `ArchiveSecurityLimits` (entry cap, byte caps, zip-bomb ratio detection, symlink/executable rejection, SHA-256 verification).
+  - `WindowsChangeJournal` + `WindowsSettingsBackend` (`LiveWindowsBackend` and `InMemoryWindowsBackend`) recording first-seen pre-theme68 baselines for transactional rollback and default restoration.
+  - `ThemeLibrary` supporting listing, import, export, creation from active config, duplication, deletion, and atomic switching with rollback.
+- **Customization Modules**:
+  - `modules/wallpaper`: Static, slideshow, light/dark auto-switch, multi-monitor `IDesktopWallpaper`, Fit/Fill/Stretch/Center/Tile/Span, and safe static fallback when experimental animated mode is not enabled.
+  - `modules/appearance`: Light/dark apps & shell mode, DWM accent color, transparency, and desktop icon visibility.
+  - `modules/taskbar`: Supported Windows transparency and `ColorPrevalence` toggles, explicitly reporting unsupported/experimental blur without Explorer hooking.
+  - `modules/cursor`: Validated `.cur` / `.ani` role mapping + `SPI_SETCURSORS` reload.
+  - `modules/sounds`: Validated `.wav` scheme mapping + async `PlaySoundW` preview.
+- **Sample Theme Packs (`assets/themes/`)**: Built `nord-midnight`, `solar-daylight`, and `cyber-slate` with original PNG wallpapers, `.cur` cursor, `.wav` chime, and `.theme68` archives.
+
 ### Remaining Phases
 - **Phase 1B**: Separate Tauri 2 + React + TypeScript + Tailwind CSS dashboard (`theme68-ui.exe`) with clean termination on close while core continues running.
 - **Phase 2**: `.theme68` archive theme engine, transactional Windows restoration journal, static/slideshow/light-dark wallpapers, appearance, cursors, sounds, and taskbar modules.

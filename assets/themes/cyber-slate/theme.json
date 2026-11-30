@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "cyber-slate",
+  "name": "Cyber Slate",
+  "author": "theme68",
+  "description": "Deep slate workspace with electric cyan accents, custom cursor, and chime.",
+  "version": "1.0.0",
+  "preview_image": "assets/wallpaper.png",
+  "min_app_version": "0.1.0",
+  "supported_windows": [
+    "win10",
+    "win11"
+  ],
+  "enabled_modules": [
+    "wallpaper",
+    "appearance",
+    "taskbar",
+    "sounds",
+    "cursor"
+  ],
+  "module_configs": {
+    "wallpaper": {
+      "enabled": true,
+      "mode": "static",
+      "static_path": "assets/wallpaper.png",
+      "fit": "fill"
+    },
+    "taskbar": {
+      "enabled": true,
+      "enable_transparency": true,
+      "color_prevalence": false
+    },
+    "appearance": {
+      "enabled": true,
+      "apps_light_theme": false,
+      "system_light_theme": false,
+      "accent_color_hex": "#22D3EE",
+      "transparency_enabled": true
+    },
+    "sounds": {
+      "enabled": true,
+      "pack_name": "cyber-slate",
+      "events": [
+        {
+          "event_name": "SystemNotification",
+          "wav_path": "assets/notify.wav"
+        }
+      ]
+    },
+    "cursor": {
+      "enabled": true,
+      "pack_name": "cyber-slate",
+      "roles": {
+        "arrow": "assets/arrow.cur",
+        "hand": null,
+        "ibeam": null,
+        "wait": null,
+        "app_starting": null,
+        "crosshair": null,
+        "size_all": null
+      }
+    }
+  },
+  "performance_profile": "balanced",
+  "assets": [
+    {
+      "relative_path": "assets/wallpaper.png",
+      "kind": "image",
+      "sha256": "873178024f2f98c0964a29c463a84334ac63b3892455a1fdbb172afdb795aae8",
+      "size_bytes": 39280
+    },
+    {
+      "relative_path": "assets/notify.wav",
+      "kind": "sound",
+      "sha256": "bbcaebdf88506e3e5cad355dc1a3a9c49b5194c7731e3e7876d5164384429457",
+      "size_bytes": 22092
+    },
+    {
+      "relative_path": "assets/arrow.cur",
+      "kind": "cursor",
+      "sha256": "a75d5dd942f9651b728e865028acf9e061b396089218b37e2db188eae523c488",
+      "size_bytes": 1150
+    }
+  ]
+}

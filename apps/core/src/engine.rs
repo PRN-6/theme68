@@ -1,13 +1,21 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 use theme68_common::{
-    AppPaths, CapabilitySupport, EffectivePowerState, EngineStateSnapshot, PauseReason,
-    PerformanceProfile, Result, Theme68Error, ThemeSummary, WindowsJournalSummary, APP_VERSION,
+    AppPaths, CapabilitySupport, EffectivePowerState, EngineStateSnapshot, ModuleId, PauseReason,
+    PerformanceProfile, Result, Theme68Error, ThemeSummary, APP_VERSION,
 };
 use theme68_configuration::{AppConfig, ConfigStore};
 use theme68_ipc::{IpcCommand, IpcPayload, IpcRequest, IpcResponse};
+use theme68_mod_appearance::AppearanceModule;
+use theme68_mod_cursor::CursorModule;
+use theme68_mod_sounds::SoundsModule;
+use theme68_mod_taskbar::TaskbarModule;
+use theme68_mod_wallpaper::WallpaperModule;
 use theme68_module_api::{set_module_enabled_in_config, ModuleContext, ModuleRegistry};
+use theme68_theme_engine::{
+    LiveWindowsBackend, ThemeLibrary, WindowsChangeJournal, WindowsSettingsBackend,
+};
 use theme68_tray::{TrayAction, TrayMenuState};
 use theme68_windows_integration::{
     detect_capabilities, is_foreground_fullscreen, is_process_alive, is_startup_enabled,
@@ -28,6 +36,9 @@ pub struct CoreRuntime {
     pub metrics_collector: SystemMetricsCollector,
     pub capabilities: CapabilitySupport,
     pub module_registry: ModuleRegistry,
+    pub theme_library: ThemeLibrary,
+    pub windows_backend: Arc<dyn WindowsSettingsBackend>,
+    pub journal: Arc<Mutex<WindowsChangeJournal>>,
     pub animations_paused: bool,
     pub user_paused: bool,
     pub session_locked: bool,
@@ -57,13 +68,31 @@ impl CoreRuntime {
             other => other,
         };
 
+        let journal_path = paths.journal_file();
+        let journal = Arc::new(Mutex::new(WindowsChangeJournal::load_or_default(
+            &journal_path,
+        )));
+        let windows_backend: Arc<dyn WindowsSettingsBackend> = Arc::new(LiveWindowsBackend);
+        let theme_library = ThemeLibrary::new(&paths);
+
+        let mut module_registry = ModuleRegistry::new();
+        register_builtin_modules(
+            &mut module_registry,
+            Arc::clone(&windows_backend),
+            Arc::clone(&journal),
+            journal_path,
+        );
+
         let mut rt = Self {
             paths,
             config_store,
             config: outcome.config,
             metrics_collector,
             capabilities,
-            module_registry: ModuleRegistry::new(),
+            module_registry,
+            theme_library,
+            windows_backend,
+            journal,
             animations_paused: false,
             user_paused: false,
             session_locked: false,
@@ -194,6 +223,8 @@ impl CoreRuntime {
             .as_ref()
             .and_then(|id| themes.iter().find(|t| &t.id == id).map(|t| t.name.clone()));
 
+        let journal_summary = self.journal.lock().unwrap().summary();
+
         EngineStateSnapshot {
             core_version: APP_VERSION.to_string(),
             core_pid: std::process::id(),
@@ -208,16 +239,7 @@ impl CoreRuntime {
             modules: self.module_registry.statuses(),
             themes,
             capabilities: self.capabilities.clone(),
-            journal: WindowsJournalSummary {
-                tracked_entries: 0,
-                last_modified_unix_ms: Some(
-                    SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0),
-                ),
-                has_restore_point: self.paths.journal_file().exists(),
-            },
+            journal: journal_summary,
             last_error: self.last_error.clone(),
         }
     }
@@ -256,8 +278,56 @@ impl CoreRuntime {
     }
 
     pub fn list_themes(&self) -> Vec<ThemeSummary> {
-        // Phase 2 expands this via `theme68-theme-engine`.
-        Vec::new()
+        self.theme_library
+            .list_themes(self.config.general.active_theme_id.as_deref())
+    }
+
+    pub fn apply_theme_atomic(&mut self, theme_id: &str) -> Result<()> {
+        let prev_config = self.config.clone();
+        let (next_config, _manifest) = self
+            .theme_library
+            .prepare_config_for_theme(theme_id, &self.config)?;
+
+        self.config = next_config;
+        self.sync_modules();
+
+        // Check if any enabled non-experimental module failed during atomic apply.
+        let critical_err = self
+            .module_registry
+            .statuses()
+            .into_iter()
+            .find(|s| s.enabled && !s.experimental && s.last_error.is_some())
+            .and_then(|s| s.last_error.map(|e| format!("{}: {e}", s.name)));
+
+        if let Some(err_msg) = critical_err {
+            warn!("Theme switch '{theme_id}' failed ({err_msg}); rolling back.");
+            self.config = prev_config;
+            self.sync_modules();
+            self.last_error = Some(err_msg.clone());
+            return Err(Theme68Error::Theme(err_msg));
+        }
+
+        self.config_store.save(&self.config)?;
+        self.last_error = None;
+        self.post_refresh_tray();
+        Ok(())
+    }
+
+    pub fn restore_windows_defaults(&mut self) -> Result<()> {
+        let jpath = self.paths.journal_file();
+        {
+            let mut j = self.journal.lock().unwrap();
+            j.restore_all(self.windows_backend.as_ref(), &jpath)?;
+        }
+        self.config.general.active_theme_id = None;
+        for id in ModuleId::ALL {
+            set_module_enabled_in_config(id, &mut self.config, false);
+        }
+        self.config_store.save(&self.config)?;
+        self.sync_modules();
+        self.last_error = None;
+        self.post_refresh_tray();
+        Ok(())
     }
 
     pub fn set_profile(&mut self, profile: PerformanceProfile) -> Result<()> {
@@ -321,7 +391,6 @@ impl CoreRuntime {
         if sibling.exists() {
             return Some(sibling);
         }
-        // Workspace development fallback: look relative to executable ancestors.
         if let Ok(exe) = std::env::current_exe() {
             for ancestor in exe.ancestors().take(4) {
                 for profile in ["debug", "release"] {
@@ -387,6 +456,104 @@ impl CoreRuntime {
     }
 }
 
+fn register_builtin_modules(
+    registry: &mut ModuleRegistry,
+    backend: Arc<dyn WindowsSettingsBackend>,
+    journal: Arc<Mutex<WindowsChangeJournal>>,
+    journal_path: PathBuf,
+) {
+    {
+        let b = Arc::clone(&backend);
+        let j = Arc::clone(&journal);
+        let jp = journal_path.clone();
+        registry.register(
+            ModuleId::Wallpaper,
+            "Wallpaper Engine",
+            "Static, slideshow, light/dark, and multi-monitor wallpaper management",
+            false,
+            move || {
+                Box::new(WallpaperModule::new(
+                    Arc::clone(&b),
+                    Arc::clone(&j),
+                    jp.clone(),
+                ))
+            },
+        );
+    }
+    {
+        let b = Arc::clone(&backend);
+        let j = Arc::clone(&journal);
+        let jp = journal_path.clone();
+        registry.register(
+            ModuleId::Appearance,
+            "Windows Appearance",
+            "Light/dark modes, accent color, transparency, and desktop icons",
+            false,
+            move || {
+                Box::new(AppearanceModule::new(
+                    Arc::clone(&b),
+                    Arc::clone(&j),
+                    jp.clone(),
+                ))
+            },
+        );
+    }
+    {
+        let b = Arc::clone(&backend);
+        let j = Arc::clone(&journal);
+        let jp = journal_path.clone();
+        registry.register(
+            ModuleId::Taskbar,
+            "Taskbar Customization",
+            "Supported taskbar transparency and accent preferences",
+            false,
+            move || {
+                Box::new(TaskbarModule::new(
+                    Arc::clone(&b),
+                    Arc::clone(&j),
+                    jp.clone(),
+                ))
+            },
+        );
+    }
+    {
+        let b = Arc::clone(&backend);
+        let j = Arc::clone(&journal);
+        let jp = journal_path.clone();
+        registry.register(
+            ModuleId::Cursor,
+            "Cursor Packs",
+            "Validated .cur/.ani cursor role mappings",
+            false,
+            move || {
+                Box::new(CursorModule::new(
+                    Arc::clone(&b),
+                    Arc::clone(&j),
+                    jp.clone(),
+                ))
+            },
+        );
+    }
+    {
+        let b = Arc::clone(&backend);
+        let j = Arc::clone(&journal);
+        let jp = journal_path;
+        registry.register(
+            ModuleId::Sounds,
+            "System Sounds",
+            "Validated WAV sound schemes and preview",
+            false,
+            move || {
+                Box::new(SoundsModule::new(
+                    Arc::clone(&b),
+                    Arc::clone(&j),
+                    jp.clone(),
+                ))
+            },
+        );
+    }
+}
+
 pub fn handle_tray_action(runtime: &Arc<Mutex<CoreRuntime>>, action: TrayAction) -> bool {
     let mut rt = runtime.lock().unwrap();
     match action {
@@ -440,15 +607,15 @@ pub fn handle_tray_action(runtime: &Arc<Mutex<CoreRuntime>>, action: TrayAction)
         }
         TrayAction::RestoreDefaultWindowsAppearance => {
             info!("Restore default Windows appearance requested from tray.");
-            rt.config.general.active_theme_id = None;
-            let _ = rt.config_store.save(&rt.config);
-            rt.post_refresh_tray();
+            if let Err(err) = rt.restore_windows_defaults() {
+                rt.last_error = Some(err.to_string());
+            }
         }
         TrayAction::SwitchTheme(theme_id) => {
             info!("Quick theme switch requested: {theme_id}");
-            rt.config.general.active_theme_id = Some(theme_id);
-            let _ = rt.config_store.save(&rt.config);
-            rt.post_refresh_tray();
+            if let Err(err) = rt.apply_theme_atomic(&theme_id) {
+                error!("Theme switch failed: {err}");
+            }
         }
         TrayAction::ExitApp => {
             return true;
@@ -478,11 +645,6 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
             )
         }
         IpcCommand::GetMetrics => {
-            if let Some(pid) = rt.dashboard_pid {
-                if !is_process_alive(pid) {
-                    rt.dashboard_pid = None;
-                }
-            }
             let dash_pid = rt.dashboard_pid;
             let metrics = rt.metrics_collector.sample(dash_pid, 0);
             IpcResponse::success(req_id, IpcPayload::Metrics { metrics })
@@ -539,15 +701,127 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
                 themes: rt.list_themes(),
             },
         ),
+        IpcCommand::ApplyTheme { theme_id } | IpcCommand::PreviewTheme { theme_id } => {
+            match rt.apply_theme_atomic(&theme_id) {
+                Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
+                Err(err) => IpcResponse::err(req_id, err.to_string()),
+            }
+        }
+        IpcCommand::ImportTheme { archive_path } => {
+            match rt.theme_library.import_archive(Path::new(&archive_path)) {
+                Ok(manifest) => {
+                    let summary = ThemeSummary {
+                        id: manifest.id.clone(),
+                        name: manifest.name,
+                        author: manifest.author,
+                        description: manifest.description,
+                        version: manifest.version,
+                        schema_version: manifest.schema_version,
+                        preview_image_path: manifest.preview_image,
+                        enabled_modules: manifest.enabled_modules,
+                        performance_profile: manifest.performance_profile,
+                        is_active: rt.config.general.active_theme_id.as_deref()
+                            == Some(manifest.id.as_str()),
+                        built_in: false,
+                    };
+                    rt.post_refresh_tray();
+                    IpcResponse::success(req_id, IpcPayload::ThemeSummary { theme: summary })
+                }
+                Err(err) => IpcResponse::err(req_id, err.to_string()),
+            }
+        }
+        IpcCommand::ExportTheme {
+            theme_id,
+            destination_path,
+        } => match rt
+            .theme_library
+            .export_archive(&theme_id, Path::new(&destination_path))
+        {
+            Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
+        IpcCommand::CreateThemeFromCurrent {
+            theme_id,
+            name,
+            author,
+            description,
+        } => match rt.theme_library.create_from_config(
+            &theme_id,
+            &name,
+            &author,
+            &description,
+            &rt.config,
+        ) {
+            Ok(manifest) => {
+                let summary = ThemeSummary {
+                    id: manifest.id,
+                    name: manifest.name,
+                    author: manifest.author,
+                    description: manifest.description,
+                    version: manifest.version,
+                    schema_version: manifest.schema_version,
+                    preview_image_path: manifest.preview_image,
+                    enabled_modules: manifest.enabled_modules,
+                    performance_profile: manifest.performance_profile,
+                    is_active: false,
+                    built_in: false,
+                };
+                rt.post_refresh_tray();
+                IpcResponse::success(req_id, IpcPayload::ThemeSummary { theme: summary })
+            }
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
+        IpcCommand::DuplicateTheme {
+            source_theme_id,
+            new_theme_id,
+            new_name,
+        } => match rt
+            .theme_library
+            .duplicate_theme(&source_theme_id, &new_theme_id, &new_name)
+        {
+            Ok(manifest) => {
+                let summary = ThemeSummary {
+                    id: manifest.id,
+                    name: manifest.name,
+                    author: manifest.author,
+                    description: manifest.description,
+                    version: manifest.version,
+                    schema_version: manifest.schema_version,
+                    preview_image_path: manifest.preview_image,
+                    enabled_modules: manifest.enabled_modules,
+                    performance_profile: manifest.performance_profile,
+                    is_active: false,
+                    built_in: false,
+                };
+                rt.post_refresh_tray();
+                IpcResponse::success(req_id, IpcPayload::ThemeSummary { theme: summary })
+            }
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
+        IpcCommand::DeleteTheme { theme_id } => match rt.theme_library.delete_theme(&theme_id) {
+            Ok(()) => {
+                if rt.config.general.active_theme_id.as_deref() == Some(theme_id.as_str()) {
+                    rt.config.general.active_theme_id = None;
+                    let _ = rt.config_store.save(&rt.config);
+                }
+                rt.post_refresh_tray();
+                IpcResponse::success(req_id, IpcPayload::Ack)
+            }
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
+        IpcCommand::RestoreWindowsDefaults => match rt.restore_windows_defaults() {
+            Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
+            Err(err) => IpcResponse::err(req_id, err.to_string()),
+        },
         IpcCommand::SetStartupEnabled { enabled } => match rt.set_startup(enabled) {
             Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
             Err(err) => IpcResponse::err(req_id, err.to_string()),
         },
-        IpcCommand::RestoreWindowsDefaults => {
-            rt.config.general.active_theme_id = None;
-            let _ = rt.config_store.save(&rt.config);
-            rt.post_refresh_tray();
-            IpcResponse::success(req_id, IpcPayload::Ack)
+        IpcCommand::PreviewSound { wav_path } => {
+            match SoundsModule::preview_wav(Path::new(&wav_path)) {
+                Ok(()) => IpcResponse::success(req_id, IpcPayload::Ack),
+                Err(err) => IpcResponse::err(req_id, err.to_string()),
+            }
         }
         IpcCommand::RegisterDashboardPid { pid } => {
             rt.dashboard_pid = Some(pid);
@@ -567,9 +841,5 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
             rt.post_shutdown();
             IpcResponse::success(req_id, IpcPayload::Ack)
         }
-        _ => IpcResponse::err(
-            req_id,
-            "command will be enabled in upcoming theme-engine/module phase",
-        ),
     }
 }
