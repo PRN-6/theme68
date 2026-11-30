@@ -1,0 +1,24 @@
+[package]
+name = "theme68-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "theme68-ui"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tauri = { version = "2.13.0", features = [] }
+theme68-common.workspace = true
+theme68-configuration.workspace = true
+theme68-ipc.workspace = true
+theme68-security.workspace = true
+theme68-windows-integration.workspace = true
+tracing.workspace = true

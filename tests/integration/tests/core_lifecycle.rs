@@ -6,18 +6,19 @@ mod windows_core_tests {
     use std::time::{Duration, Instant};
     use theme68_ipc::{IpcCommand, IpcPayload, IpcRequest, NamedPipeClient};
 
-    fn core_binary_path() -> PathBuf {
+    fn sibling_binary_path(name: &str) -> PathBuf {
         let mut dir = std::env::current_exe().unwrap();
         dir.pop(); // test binary
         if dir.ends_with("deps") {
             dir.pop();
         }
-        dir.join("theme68-core.exe")
+        dir.join(name)
     }
 
     #[test]
     fn core_single_instance_ipc_snapshot_and_graceful_shutdown() {
-        let core_exe = core_binary_path();
+        let core_exe = sibling_binary_path("theme68-core.exe");
+        let ui_exe = sibling_binary_path("theme68-ui.exe");
         if !core_exe.exists() {
             panic!(
                 "theme68-core.exe must be built before running integration test: {}",
@@ -69,9 +70,45 @@ mod windows_core_tests {
             other => panic!("unexpected snapshot payload: {other:?}"),
         }
 
+        // Launch separate Tauri dashboard process and verify it terminates while core survives.
+        if ui_exe.exists() {
+            let mut ui = Command::new(&ui_exe)
+                .args(["--smoke-exit-ms", "800"])
+                .spawn()
+                .expect("failed to launch theme68-ui.exe");
+
+            let ui_deadline = Instant::now() + Duration::from_secs(12);
+            loop {
+                if let Some(status) = ui.try_wait().unwrap() {
+                    assert!(
+                        status.success(),
+                        "theme68-ui.exe exited with non-zero status: {status}"
+                    );
+                    break;
+                }
+                assert!(
+                    Instant::now() < ui_deadline,
+                    "theme68-ui.exe did not terminate after smoke timeout"
+                );
+                thread::sleep(Duration::from_millis(50));
+            }
+
+            let after_ui_close = client
+                .send(&IpcRequest::new(3, IpcCommand::GetSnapshot))
+                .expect("core did not survive dashboard termination");
+            assert!(after_ui_close.ok);
+            match after_ui_close.payload.unwrap() {
+                IpcPayload::Snapshot { snapshot } => {
+                    assert_eq!(snapshot.core_pid, primary.id());
+                    assert!(!snapshot.dashboard_running);
+                }
+                other => panic!("unexpected snapshot payload: {other:?}"),
+            }
+        }
+
         // Request graceful shutdown via IPC.
         let shutdown_resp = client
-            .send(&IpcRequest::new(3, IpcCommand::ShutdownCore))
+            .send(&IpcRequest::new(4, IpcCommand::ShutdownCore))
             .unwrap();
         assert!(shutdown_resp.ok);
 
