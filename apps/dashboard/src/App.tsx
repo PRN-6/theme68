@@ -55,6 +55,7 @@ export function App({ api = tauriCoreClient, pollIntervalMs = 2000 }: AppProps) 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [uiTheme, setUiTheme] = useState<"dark" | "light">("dark");
+  const [previewingThemeId, setPreviewingThemeId] = useState<string | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = uiTheme;
@@ -192,9 +193,31 @@ export function App({ api = tauriCoreClient, pollIntervalMs = 2000 }: AppProps) 
               <ThemeLibraryPage
                 themes={snapshot.themes}
                 activeThemeId={snapshot.active_theme_id}
+                previewingThemeId={previewingThemeId}
                 busy={busy}
-                onApply={(id) => void runAction(() => api.applyTheme(id))}
-                onPreview={(id) => void runAction(() => api.previewTheme(id))}
+                onApply={(id) =>
+                  void runAction(async () => {
+                    await api.applyTheme(id);
+                    setPreviewingThemeId(null);
+                  })
+                }
+                onPreview={(id) =>
+                  void runAction(async () => {
+                    await api.previewTheme(id);
+                    setPreviewingThemeId(id);
+                  })
+                }
+                onRevertPreview={() =>
+                  void runAction(async () => {
+                    await api.revertPreview();
+                    setPreviewingThemeId(null);
+                  })
+                }
+                onEdit={(id, name, author, desc) =>
+                  void runAction(async () => {
+                    await api.editTheme(id, name, author, desc);
+                  })
+                }
                 onImport={(path) =>
                   void runAction(async () => {
                     await api.importTheme(path);

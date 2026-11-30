@@ -1,4 +1,4 @@
-use crate::overlay_host::{OverlayDesiredState, OverlayHostManager};
+use crate::overlay_host::{OverlayDesiredState, OverlayHostManager, OverlayPositionUpdate};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -156,7 +156,58 @@ impl CoreRuntime {
         let ctx = self.module_context();
         self.module_registry.sync_with_config(&ctx, &self.config);
         self.sync_overlay_host();
+        if self.dashboard_pid.is_none() && !crate::overlay_host::needs_overlay_host(&self.config) {
+            self.metrics_collector.release_heavy_probes();
+        }
         self.post_sync_timers();
+    }
+
+    pub fn apply_pending_overlay_moves(&mut self) {
+        let moves = self.overlay_host.take_pending_moves();
+        if moves.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        for mv in moves {
+            match mv {
+                OverlayPositionUpdate::WidgetMoved { id, x, y } => {
+                    if let Some(w) = self
+                        .config
+                        .modules
+                        .widgets
+                        .items
+                        .iter_mut()
+                        .find(|w| w.id == id)
+                    {
+                        if w.x != x || w.y != y {
+                            w.x = x;
+                            w.y = y;
+                            changed = true;
+                        }
+                    }
+                }
+                OverlayPositionUpdate::CompanionMoved { id, x, y } => {
+                    if let Some(c) = self
+                        .config
+                        .modules
+                        .desktop_companions
+                        .characters
+                        .iter_mut()
+                        .find(|c| c.id == id)
+                    {
+                        if c.x != x || c.y != y {
+                            c.x = x;
+                            c.y = y;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            let _ = self.config_store.save(&self.config);
+            self.sync_overlay_host();
+        }
     }
 
     pub fn needs_periodic_timer(&self) -> bool {
@@ -193,10 +244,14 @@ impl CoreRuntime {
     }
 
     pub fn refresh_environment_and_metrics(&mut self) {
+        self.apply_pending_overlay_moves();
         if let Some(pid) = self.dashboard_pid {
             if !is_process_alive(pid) {
                 info!("Dashboard process (PID {pid}) exited; core engine remains active.");
                 self.dashboard_pid = None;
+                if !crate::overlay_host::needs_overlay_host(&self.config) {
+                    self.metrics_collector.release_heavy_probes();
+                }
             }
         }
 
@@ -233,6 +288,16 @@ impl CoreRuntime {
             self.last_metrics = self
                 .metrics_collector
                 .sample(self.dashboard_pid, renderer_bytes);
+        }
+        if self.config.modules.wallpaper.enabled
+            && matches!(
+                self.config.modules.wallpaper.mode,
+                WallpaperMode::Slideshow | WallpaperMode::LightDarkAuto
+            )
+            && !self.animations_paused
+        {
+            let ctx = self.module_context();
+            self.module_registry.sync_with_config(&ctx, &self.config);
         }
         self.sync_overlay_host();
         self.post_sync_timers();
@@ -1016,6 +1081,9 @@ pub fn handle_ipc_request(runtime: &Arc<Mutex<CoreRuntime>>, req: IpcRequest) ->
         IpcCommand::UnregisterDashboardPid { pid } => {
             if rt.dashboard_pid == Some(pid) {
                 rt.dashboard_pid = None;
+                if !crate::overlay_host::needs_overlay_host(&rt.config) {
+                    rt.metrics_collector.release_heavy_probes();
+                }
                 rt.post_sync_timers();
             }
             IpcResponse::success(req_id, IpcPayload::Ack)

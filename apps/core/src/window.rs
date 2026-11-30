@@ -2,6 +2,7 @@ use crate::engine::{
     handle_tray_action, CoreRuntime, WM_CORE_OPEN_DASHBOARD, WM_CORE_REFRESH_TRAY,
     WM_CORE_SYNC_TIMERS,
 };
+use crate::overlay_host::WM_CORE_APPLY_OVERLAY_MOVES;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use theme68_common::{Result, Theme68Error};
@@ -102,7 +103,11 @@ pub fn run_message_loop(
         )
         .map_err(|e| Theme68Error::Windows(format!("CreateWindowExW failed: {e}")))?;
 
-        runtime.lock().unwrap().main_hwnd = hwnd.0 as isize;
+        {
+            let mut rt = runtime.lock().unwrap();
+            rt.main_hwnd = hwnd.0 as isize;
+            rt.overlay_host.set_notify_hwnd(hwnd.0 as isize);
+        }
         HOOK_TARGET_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
         let fg_hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -277,6 +282,10 @@ unsafe extern "system" fn window_proc(
         WM_CORE_SYNC_TIMERS => {
             let needed = ctx.runtime.lock().unwrap().needs_periodic_timer();
             sync_env_timer(hwnd, needed, &mut ctx.env_timer_armed);
+            LRESULT(0)
+        }
+        WM_CORE_APPLY_OVERLAY_MOVES => {
+            ctx.runtime.lock().unwrap().apply_pending_overlay_moves();
             LRESULT(0)
         }
         WM_CORE_OPEN_DASHBOARD => {

@@ -102,15 +102,47 @@ export function WallpapersPage({
               />
             </div>
           )}
+          {wp.mode === "animated_experimental" && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <TextField
+                label="Animated Wallpaper Asset Path"
+                value={wp.animated_asset_path ?? ""}
+                placeholder="C:\Users\...\animated.png"
+                onChange={(val) => update({ animated_asset_path: val || null })}
+              />
+              <NumberField
+                label="Animated FPS Cap (5..60)"
+                value={wp.animated_fps_cap}
+                onChange={(n) => update({ animated_fps_cap: n })}
+              />
+            </div>
+          )}
           {wp.mode === "slideshow" && (
-            <TextField
-              label="Slideshow Interval (seconds)"
-              value={String(wp.slideshow_interval_secs)}
-              onChange={(val) => {
-                const n = Number(val);
-                if (Number.isFinite(n)) update({ slideshow_interval_secs: n });
-              }}
-            />
+            <div className="grid gap-3">
+              <NumberField
+                label="Slideshow Interval (seconds)"
+                value={wp.slideshow_interval_secs}
+                onChange={(n) => update({ slideshow_interval_secs: n })}
+              />
+              <label className="block text-xs" style={{ color: "var(--text-secondary)" }}>
+                Slideshow Image Paths (one path per line)
+                <textarea
+                  rows={3}
+                  value={wp.slideshow_paths.join("\n")}
+                  placeholder={"C:\\Users\\...\\slide1.png\nC:\\Users\\...\\slide2.jpg"}
+                  onChange={(e) =>
+                    update({
+                      slideshow_paths: e.target.value
+                        .split(/\r?\n/)
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                  className="mt-1 w-full rounded-lg border bg-transparent px-3 py-1.5 text-sm text-inherit focus:outline-none focus:ring-2 focus:ring-sky-400"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                />
+              </label>
+            </div>
           )}
           <label className="flex cursor-pointer items-center justify-between text-sm">
             <span>Suspend animated wallpaper on battery</span>
@@ -121,6 +153,101 @@ export function WallpapersPage({
               className="h-4 w-4 accent-sky-400"
             />
           </label>
+        </div>
+
+        {/* Multi-Monitor Overrides */}
+        <div
+          className="mt-4 border-t pt-4"
+          style={{ borderColor: "var(--border-subtle)" }}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: "var(--text-secondary)" }}>
+              Per-Monitor Wallpapers ({wp.per_monitor.length})
+            </span>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                update({
+                  per_monitor: [
+                    ...wp.per_monitor,
+                    { monitor_id: "\\\\.\\DISPLAY1", image_path: "", fit: wp.fit },
+                  ],
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium hover:bg-sky-500/10"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Monitor Override
+            </button>
+          </div>
+          {wp.per_monitor.length > 0 && (
+            <div className="mt-2.5 space-y-2">
+              {wp.per_monitor.map((pm, idx) => (
+                <div
+                  key={`${pm.monitor_id}-${idx}`}
+                  className="grid items-end gap-2 rounded-lg border p-2.5 sm:grid-cols-12"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div className="sm:col-span-3">
+                    <TextField
+                      label="Monitor ID"
+                      value={pm.monitor_id}
+                      onChange={(val) => {
+                        const next = [...wp.per_monitor];
+                        next[idx] = { ...pm, monitor_id: val };
+                        update({ per_monitor: next });
+                      }}
+                    />
+                  </div>
+                  <div className="sm:col-span-6">
+                    <TextField
+                      label="Wallpaper Path"
+                      value={pm.image_path}
+                      placeholder="C:\Users\...\monitor.png"
+                      onChange={(val) => {
+                        const next = [...wp.per_monitor];
+                        next[idx] = { ...pm, image_path: val };
+                        update({ per_monitor: next });
+                      }}
+                    />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <SelectField
+                      label="Fit"
+                      value={pm.fit}
+                      options={[
+                        { value: "fill", label: "Fill" },
+                        { value: "fit", label: "Fit" },
+                        { value: "stretch", label: "Stretch" },
+                        { value: "center", label: "Center" },
+                      ]}
+                      onChange={(v) => {
+                        const next = [...wp.per_monitor];
+                        next[idx] = { ...pm, fit: v as WallpaperFitMode };
+                        update({ per_monitor: next });
+                      }}
+                    />
+                  </div>
+                  <div className="flex justify-end pb-1 sm:col-span-1">
+                    <button
+                      type="button"
+                      aria-label={`Remove monitor ${pm.monitor_id}`}
+                      onClick={() =>
+                        update({
+                          per_monitor: wp.per_monitor.filter((_, i) => i !== idx),
+                        })
+                      }
+                      className="text-rose-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </Card>
     </div>
@@ -232,32 +359,56 @@ export function CompanionsPage({ config, busy, onSaveConfig }: ModulePageProps) 
                     <Trash2 className="h-4 w-4" />
                   </button>
                 </div>
-                <div className="grid gap-2 text-xs sm:grid-cols-3">
-                  <TextField
+                <div className="grid gap-2 text-xs sm:grid-cols-4">
+                  <NumberField
                     label="FPS Limit"
-                    value={String(ch.fps_limit)}
-                    onChange={(v) => {
-                      const n = Number(v);
-                      if (Number.isFinite(n)) {
-                        const next = [...dc.characters];
-                        next[i] = { ...ch, fps_limit: n };
-                        update({ characters: next });
-                      }
+                    value={ch.fps_limit}
+                    onChange={(n) => {
+                      const next = [...dc.characters];
+                      next[i] = { ...ch, fps_limit: n };
+                      update({ characters: next });
                     }}
                   />
-                  <TextField
+                  <NumberField
                     label="Scale"
-                    value={String(ch.scale)}
-                    onChange={(v) => {
-                      const n = Number(v);
-                      if (Number.isFinite(n)) {
-                        const next = [...dc.characters];
-                        next[i] = { ...ch, scale: n };
-                        update({ characters: next });
-                      }
+                    value={ch.scale}
+                    onChange={(n) => {
+                      const next = [...dc.characters];
+                      next[i] = { ...ch, scale: n };
+                      update({ characters: next });
                     }}
                   />
-                  <label className="flex cursor-pointer items-center gap-2 pt-5">
+                  <NumberField
+                    label="Position X"
+                    value={ch.x}
+                    onChange={(n) => {
+                      const next = [...dc.characters];
+                      next[i] = { ...ch, x: Math.round(n) };
+                      update({ characters: next });
+                    }}
+                  />
+                  <NumberField
+                    label="Position Y"
+                    value={ch.y}
+                    onChange={(n) => {
+                      const next = [...dc.characters];
+                      next[i] = { ...ch, y: Math.round(n) };
+                      update({ characters: next });
+                    }}
+                  />
+                </div>
+                <TextField
+                  label="Sprite Sheet Path (.png, leave empty for bundled Pixel Fox)"
+                  value={ch.sprite_sheet_path ?? ""}
+                  placeholder="C:\Users\...\sprite.png"
+                  onChange={(val) => {
+                    const next = [...dc.characters];
+                    next[i] = { ...ch, sprite_sheet_path: val || null };
+                    update({ characters: next });
+                  }}
+                />
+                <div className="flex flex-wrap gap-4 pt-1 text-xs">
+                  <label className="flex cursor-pointer items-center gap-2">
                     <input
                       type="checkbox"
                       checked={ch.click_through}
@@ -269,6 +420,32 @@ export function CompanionsPage({ config, busy, onSaveConfig }: ModulePageProps) 
                       className="h-4 w-4 accent-sky-400"
                     />
                     <span>Click-through</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={ch.allow_cursor_interaction}
+                      onChange={(e) => {
+                        const next = [...dc.characters];
+                        next[i] = { ...ch, allow_cursor_interaction: e.target.checked };
+                        update({ characters: next });
+                      }}
+                      className="h-4 w-4 accent-sky-400"
+                    />
+                    <span>Cursor interaction</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={ch.confine_to_work_area}
+                      onChange={(e) => {
+                        const next = [...dc.characters];
+                        next[i] = { ...ch, confine_to_work_area: e.target.checked };
+                        update({ characters: next });
+                      }}
+                      className="h-4 w-4 accent-sky-400"
+                    />
+                    <span>Confine to work area</span>
                   </label>
                 </div>
               </div>
@@ -327,6 +504,19 @@ export function WidgetsPage({ config, busy, onSaveConfig }: ModulePageProps) {
       />
 
       <Card>
+        <div className="mb-3 flex flex-wrap items-end justify-between gap-3">
+          <div className="w-40">
+            <NumberField
+              label="Snap Grid Size (px)"
+              value={wmod.grid_size}
+              onChange={(n) => update({ grid_size: Math.max(1, Math.round(n)) })}
+            />
+          </div>
+          <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+            Tip: disable Click-through on a widget to drag it directly on the desktop.
+          </span>
+        </div>
+
         <div className="flex flex-wrap gap-2">
           {(
             [
@@ -357,67 +547,118 @@ export function WidgetsPage({ config, busy, onSaveConfig }: ModulePageProps) {
           ))}
         </div>
 
-        <div className="mt-4 space-y-2.5">
+        <div className="mt-4 space-y-3">
           {wmod.items.length === 0 ? (
             <p className="text-sm" style={{ color: "var(--text-secondary)" }}>
               No desktop widgets added yet. Pick any widget type above to create one.
             </p>
           ) : (
-            wmod.items.map((item, idx) => (
-              <div
-                key={item.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3 text-xs"
-                style={{ borderColor: "var(--border-subtle)" }}
-              >
-                <div className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={item.enabled}
-                    onChange={(e) => {
-                      const next = [...wmod.items];
-                      next[idx] = { ...item, enabled: e.target.checked };
-                      update({ items: next });
-                    }}
-                    className="h-4 w-4 accent-sky-400"
-                  />
-                  <span className="text-sm font-medium capitalize">
-                    {item.kind.replace("_", " ")}
-                  </span>
-                  <span style={{ color: "var(--text-secondary)" }}>
-                    ({item.x}, {item.y}) • {item.width}x{item.height}
-                  </span>
-                </div>
+            wmod.items.map((item, idx) => {
+              const patchItem = (
+                patch: Partial<AppConfig["modules"]["widgets"]["items"][number]>
+              ) => {
+                const next = [...wmod.items];
+                next[idx] = { ...item, ...patch };
+                update({ items: next });
+              };
+              return (
+                <div
+                  key={item.id}
+                  className="space-y-2.5 rounded-lg border p-3 text-xs"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={item.enabled}
+                        onChange={(e) => patchItem({ enabled: e.target.checked })}
+                        className="h-4 w-4 accent-sky-400"
+                      />
+                      <span className="text-sm font-medium capitalize">
+                        {item.kind.replace("_", " ")}
+                      </span>
+                      <span style={{ color: "var(--text-secondary)" }}>
+                        ({item.x}, {item.y}) • {item.width}x{item.height}
+                      </span>
+                    </div>
 
-                <div className="flex items-center gap-3">
-                  <label className="flex items-center gap-1.5">
-                    <span>Opacity</span>
-                    <input
-                      type="range"
-                      min={0.2}
-                      max={1}
-                      step={0.05}
-                      value={item.opacity}
-                      onChange={(e) => {
-                        const next = [...wmod.items];
-                        next[idx] = { ...item, opacity: Number(e.target.value) };
-                        update({ items: next });
-                      }}
+                    <div className="flex items-center gap-3">
+                      <label className="flex items-center gap-1.5">
+                        <span>Opacity</span>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={1}
+                          step={0.05}
+                          value={item.opacity}
+                          onChange={(e) =>
+                            patchItem({ opacity: Number(e.target.value) })
+                          }
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${item.id}`}
+                        onClick={() =>
+                          update({
+                            items: wmod.items.filter((_, i) => i !== idx),
+                          })
+                        }
+                        className="text-rose-400 hover:text-rose-300"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid gap-2 sm:grid-cols-5">
+                    <NumberField label="X" value={item.x} onChange={(n) => patchItem({ x: Math.round(n) })} />
+                    <NumberField label="Y" value={item.y} onChange={(n) => patchItem({ y: Math.round(n) })} />
+                    <NumberField label="Width" value={item.width} onChange={(n) => patchItem({ width: Math.max(64, Math.round(n)) })} />
+                    <NumberField label="Height" value={item.height} onChange={(n) => patchItem({ height: Math.max(40, Math.round(n)) })} />
+                    <NumberField label="Scale" value={item.scale} onChange={(n) => patchItem({ scale: n })} />
+                  </div>
+
+                  <div className="grid gap-2 sm:grid-cols-5">
+                    <TextField label="Font Family" value={item.font_family} onChange={(v) => patchItem({ font_family: v })} />
+                    <NumberField label="Font Size" value={item.font_size} onChange={(n) => patchItem({ font_size: n })} />
+                    <TextField label="Text Color" value={item.text_color} onChange={(v) => patchItem({ text_color: v })} />
+                    <TextField label="Background" value={item.background_color} onChange={(v) => patchItem({ background_color: v })} />
+                    <TextField label="Accent Color" value={item.accent_color} onChange={(v) => patchItem({ accent_color: v })} />
+                  </div>
+
+                  {item.kind === "custom_text" && (
+                    <TextField
+                      label="Custom Widget Text"
+                      value={item.custom_text}
+                      onChange={(v) => patchItem({ custom_text: v })}
                     />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      update({
-                        items: wmod.items.filter((_, i) => i !== idx),
-                      })
-                    }
-                    className="text-rose-400 hover:text-rose-300"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
+                  )}
+
+                  <div className="flex flex-wrap gap-4 pt-1">
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={item.snap_to_grid}
+                        onChange={(e) => patchItem({ snap_to_grid: e.target.checked })}
+                        className="h-4 w-4 accent-sky-400"
+                      />
+                      <span>Snap to grid</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={item.click_through}
+                        onChange={(e) => patchItem({ click_through: e.target.checked })}
+                        className="h-4 w-4 accent-sky-400"
+                      />
+                      <span>Click-through</span>
+                    </label>
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </Card>
@@ -538,6 +779,60 @@ export function CursorsPage({ config, busy, onSaveConfig }: ModulePageProps) {
               update({ roles: { ...cur.roles, wait: val || null } })
             }
           />
+          <TextField
+            label="Working in Background (AppStarting)"
+            value={cur.roles.app_starting ?? ""}
+            placeholder="C:\Users\...\starting.ani"
+            onChange={(val) =>
+              update({ roles: { ...cur.roles, app_starting: val || null } })
+            }
+          />
+          <TextField
+            label="Precision Select (Crosshair)"
+            value={cur.roles.crosshair ?? ""}
+            placeholder="C:\Users\...\cross.cur"
+            onChange={(val) =>
+              update({ roles: { ...cur.roles, crosshair: val || null } })
+            }
+          />
+          <TextField
+            label="Move (SizeAll)"
+            value={cur.roles.size_all ?? ""}
+            placeholder="C:\Users\...\move.cur"
+            onChange={(val) =>
+              update({ roles: { ...cur.roles, size_all: val || null } })
+            }
+          />
+        </div>
+
+        <label className="mt-4 flex cursor-pointer items-center justify-between text-sm">
+          <span>Enable cursor trail overlay integration</span>
+          <input
+            type="checkbox"
+            checked={cur.cursor_trail_effect}
+            onChange={(e) => update({ cursor_trail_effect: e.target.checked })}
+            className="h-4 w-4 accent-sky-400"
+          />
+        </label>
+
+        <div className="mt-4">
+          <div className="mb-2 text-xs font-medium" style={{ color: "var(--text-secondary)" }}>
+            Cursor State Preview Pad (hover targets below to verify Windows cursor states)
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+            <div className="cursor-default rounded-lg border px-3 py-2 text-center" style={{ borderColor: "var(--border-subtle)" }}>
+              Arrow (Default)
+            </div>
+            <div className="cursor-pointer rounded-lg border px-3 py-2 text-center" style={{ borderColor: "var(--border-subtle)" }}>
+              Hand (Link)
+            </div>
+            <div className="cursor-text rounded-lg border px-3 py-2 text-center" style={{ borderColor: "var(--border-subtle)" }}>
+              IBeam (Text)
+            </div>
+            <div className="cursor-crosshair rounded-lg border px-3 py-2 text-center" style={{ borderColor: "var(--border-subtle)" }}>
+              Crosshair
+            </div>
+          </div>
         </div>
       </Card>
     </div>
@@ -626,6 +921,18 @@ export function SoundsPage({
                 >
                   <Volume2 className="h-3.5 w-3.5" /> Preview
                 </button>
+                <button
+                  type="button"
+                  aria-label={`Remove sound ${ev.event_name}`}
+                  onClick={() =>
+                    update({
+                      events: snd.events.filter((_, idx) => idx !== i),
+                    })
+                  }
+                  className="text-rose-400 hover:text-rose-300"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
               </div>
             ))
           )}
@@ -672,22 +979,38 @@ export function EffectsPage({ config, busy, onSaveConfig }: ModulePageProps) {
             value={fx.color_hex}
             onChange={(v) => update({ color_hex: v })}
           />
-          <TextField
+          <NumberField
             label="Max Particles (4..240)"
-            value={String(fx.max_particles)}
-            onChange={(v) => {
-              const n = Number(v);
-              if (Number.isFinite(n)) update({ max_particles: n });
-            }}
+            value={fx.max_particles}
+            onChange={(n) => update({ max_particles: n })}
           />
-          <TextField
+          <NumberField
             label="FPS Limit (5..60)"
-            value={String(fx.fps_limit)}
-            onChange={(v) => {
-              const n = Number(v);
-              if (Number.isFinite(n)) update({ fps_limit: n });
-            }}
+            value={fx.fps_limit}
+            onChange={(n) => update({ fps_limit: n })}
           />
+          <SelectField
+            label="Quality"
+            value={fx.quality}
+            options={[
+              { value: "low", label: "Low" },
+              { value: "balanced", label: "Balanced" },
+              { value: "high", label: "High" },
+            ]}
+            onChange={(v) => update({ quality: v })}
+          />
+          <label className="block text-xs" style={{ color: "var(--text-secondary)" }}>
+            Opacity ({Math.round(fx.opacity * 100)}%)
+            <input
+              type="range"
+              min={0.1}
+              max={1}
+              step={0.05}
+              value={fx.opacity}
+              onChange={(e) => update({ opacity: Number(e.target.value) })}
+              className="mt-2.5 w-full"
+            />
+          </label>
         </div>
         <label className="mt-3 flex cursor-pointer items-center justify-between text-sm">
           <span>Pause particle effects on battery</span>
@@ -775,6 +1098,27 @@ function TextField({
         style={{ borderColor: "var(--border-subtle)" }}
       />
     </label>
+  );
+}
+
+function NumberField({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <TextField
+      label={label}
+      value={String(value)}
+      onChange={(raw) => {
+        const n = Number(raw);
+        if (Number.isFinite(n)) onChange(n);
+      }}
+    />
   );
 }
 

@@ -1,20 +1,21 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use theme68_common::SystemMetrics;
-use theme68_configuration::{AppConfig, WidgetItemConfig};
-use theme68_mod_companions::CompanionActor;
+use theme68_configuration::{AppConfig, WallpaperMode, WidgetItemConfig};
+use theme68_mod_companions::{CompanionActor, CompanionBehavior};
 use theme68_mod_effects::ParticleSystem;
 use theme68_mod_widgets::{format_widget_content, snap_to_grid, RenderedWidgetContent};
 use theme68_renderer::overlay::{
     draw_bitmap_frame, draw_dwrite_text, draw_particle_circle, draw_rounded_panel,
 };
+use theme68_renderer::workerw::WorkerWProbeResult;
 use theme68_renderer::{
-    AdaptiveFrameScheduler, ColorRgba, GraphicsContext, LayeredOverlaySurface, OverlayWindowConfig,
-    TextureCache,
+    probe_workerw_host, AdaptiveFrameScheduler, ColorRgba, GraphicsContext, LayeredOverlaySurface,
+    OverlayWindowConfig, TextureCache,
 };
 use theme68_windows_integration::enumerate_monitors;
 use tracing::{error, info, warn};
@@ -35,12 +36,22 @@ pub struct OverlayDesiredState {
     pub default_companion_sprite: Option<PathBuf>,
 }
 
+pub const WM_CORE_APPLY_OVERLAY_MOVES: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 205;
+
+#[derive(Debug, Clone)]
+pub enum OverlayPositionUpdate {
+    WidgetMoved { id: String, x: i32, y: i32 },
+    CompanionMoved { id: String, x: i32, y: i32 },
+}
+
 /// Manages lazy startup, adaptive frame rendering, and complete resource teardown
 /// of native Direct2D transparent desktop overlays (widgets, companions, effects).
 pub struct OverlayHostManager {
     desired: Arc<Mutex<Arc<OverlayDesiredState>>>,
     stop_flag: Arc<AtomicBool>,
     renderer_bytes: Arc<AtomicU64>,
+    notify_hwnd: Arc<AtomicIsize>,
+    pending_moves: Arc<Mutex<Vec<OverlayPositionUpdate>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -50,8 +61,19 @@ impl OverlayHostManager {
             desired: Arc::new(Mutex::new(Arc::new(initial))),
             stop_flag: Arc::new(AtomicBool::new(false)),
             renderer_bytes: Arc::new(AtomicU64::new(0)),
+            notify_hwnd: Arc::new(AtomicIsize::new(0)),
+            pending_moves: Arc::new(Mutex::new(Vec::new())),
             worker: None,
         }
+    }
+
+    pub fn set_notify_hwnd(&self, hwnd: isize) {
+        self.notify_hwnd.store(hwnd, Ordering::Relaxed);
+    }
+
+    pub fn take_pending_moves(&self) -> Vec<OverlayPositionUpdate> {
+        let mut guard = self.pending_moves.lock().unwrap();
+        std::mem::take(&mut *guard)
     }
 
     pub fn cached_bytes(&self) -> u64 {
@@ -75,9 +97,11 @@ impl OverlayHostManager {
             let desired = Arc::clone(&self.desired);
             let stop = Arc::clone(&self.stop_flag);
             let bytes = Arc::clone(&self.renderer_bytes);
+            let notify_hwnd = Arc::clone(&self.notify_hwnd);
+            let pending_moves = Arc::clone(&self.pending_moves);
             match thread::Builder::new()
                 .name("theme68-overlay-host".to_string())
-                .spawn(move || run_overlay_loop(desired, stop, bytes))
+                .spawn(move || run_overlay_loop(desired, stop, bytes, notify_hwnd, pending_moves))
             {
                 Ok(handle) => {
                     info!("Lazily started native Direct2D overlay host thread.");
@@ -120,13 +144,17 @@ pub fn needs_overlay_host(cfg: &AppConfig) -> bool {
             .iter()
             .any(|c| c.enabled);
     let effects_active = cfg.modules.desktop_effects.enabled;
-    widgets_active || companions_active || effects_active
+    let animated_wp = cfg.general.enable_experimental_features
+        && cfg.modules.wallpaper.enabled
+        && cfg.modules.wallpaper.mode == WallpaperMode::AnimatedExperimental;
+    widgets_active || companions_active || effects_active || animated_wp
 }
 
 struct WidgetOverlaySlot {
     cfg: WidgetItemConfig,
     surface: LayeredOverlaySurface,
     last_rendered: Option<RenderedWidgetContent>,
+    last_pos: (i32, i32),
 }
 
 struct CompanionOverlaySlot {
@@ -136,10 +164,47 @@ struct CompanionOverlaySlot {
     bitmap: Option<ID2D1Bitmap>,
 }
 
+struct AnimatedWallpaperSlot {
+    surface: LayeredOverlaySurface,
+    asset_path: Option<PathBuf>,
+    bitmap: Option<ID2D1Bitmap>,
+    phase: f32,
+}
+
+fn push_overlay_move(
+    pending: &Mutex<Vec<OverlayPositionUpdate>>,
+    notify_hwnd: &AtomicIsize,
+    ev: OverlayPositionUpdate,
+) {
+    pending.lock().unwrap().push(ev);
+    let hwnd = notify_hwnd.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                Some(windows::Win32::Foundation::HWND(
+                    hwnd as *mut core::ffi::c_void,
+                )),
+                WM_CORE_APPLY_OVERLAY_MOVES,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    }
+}
+
+fn is_animated_wallpaper_active(cfg: &AppConfig, metrics: &SystemMetrics) -> bool {
+    cfg.general.enable_experimental_features
+        && cfg.modules.wallpaper.enabled
+        && cfg.modules.wallpaper.mode == WallpaperMode::AnimatedExperimental
+        && !(cfg.modules.wallpaper.suspend_on_battery && metrics.on_ac_power == Some(false))
+}
+
 fn run_overlay_loop(
     desired: Arc<Mutex<Arc<OverlayDesiredState>>>,
     stop: Arc<AtomicBool>,
     renderer_bytes: Arc<AtomicU64>,
+    notify_hwnd: Arc<AtomicIsize>,
+    pending_moves: Arc<Mutex<Vec<OverlayPositionUpdate>>>,
 ) {
     let mut gfx = match GraphicsContext::initialize() {
         Ok(g) => g,
@@ -154,6 +219,8 @@ fn run_overlay_loop(
     let mut widget_slots: HashMap<String, WidgetOverlaySlot> = HashMap::new();
     let mut companion_slots: HashMap<String, CompanionOverlaySlot> = HashMap::new();
     let mut effects_surface: Option<LayeredOverlaySurface> = None;
+    let mut wallpaper_slot: Option<AnimatedWallpaperSlot> = None;
+    let mut workerw_probe: Option<WorkerWProbeResult> = None;
     let mut particle_sys = ParticleSystem::new(240);
     let mut last_widget_tick = Instant::now() - Duration::from_secs(2);
 
@@ -263,31 +330,80 @@ fn run_overlay_loop(
                                 cfg: item.clone(),
                                 surface,
                                 last_rendered: None,
+                                last_pos: (sx, sy),
                             },
                         );
                     }
                 }
 
                 if let Some(slot) = widget_slots.get_mut(&item.id) {
-                    let _ = slot.surface.rebind_after_resize(sx, sy, w, h);
-                    let content = format_widget_content(
-                        item,
-                        &state.metrics,
-                        state.config.general.weather_network_opt_in,
-                        &state.config.general.weather_location,
-                    );
-                    let needs_draw = allow_tick
-                        || slot.last_rendered.as_ref() != Some(&content)
-                        || slot.cfg.x != item.x
-                        || slot.cfg.y != item.y
-                        || (slot.cfg.opacity - item.opacity).abs() > 0.01;
+                    if item.click_through != slot.cfg.click_through {
+                        slot.surface.set_click_through(item.click_through);
+                    }
+                    let interaction = slot.surface.poll_interaction();
+                    let (mut draw_x, mut draw_y) = (sx, sy);
+                    let mut moved_drop = false;
+                    if let Some((nx, ny)) = interaction.dropped_pos {
+                        let (fx, fy) = snap_to_grid(
+                            nx,
+                            ny,
+                            state.config.modules.widgets.grid_size,
+                            item.snap_to_grid,
+                        );
+                        draw_x = fx;
+                        draw_y = fy;
+                        moved_drop = true;
+                        push_overlay_move(
+                            &pending_moves,
+                            &notify_hwnd,
+                            OverlayPositionUpdate::WidgetMoved {
+                                id: item.id.clone(),
+                                x: fx,
+                                y: fy,
+                            },
+                        );
+                    } else if let Some((cx, cy)) = interaction.current_pos {
+                        draw_x = cx;
+                        draw_y = cy;
+                    }
+
+                    if !interaction.dragging {
+                        let _ = slot.surface.rebind_after_resize(draw_x, draw_y, w, h);
+                    }
+                    let content = if allow_tick
+                        || slot.last_rendered.is_none()
+                        || slot.cfg.custom_text != item.custom_text
+                        || slot.cfg.kind != item.kind
+                    {
+                        format_widget_content(
+                            item,
+                            &state.metrics,
+                            state.config.general.weather_network_opt_in,
+                            &state.config.general.weather_location,
+                        )
+                    } else {
+                        slot.last_rendered.clone().unwrap()
+                    };
+                    let style_changed = slot.cfg.width != item.width
+                        || slot.cfg.height != item.height
+                        || (slot.cfg.scale - item.scale).abs() > 0.01
+                        || slot.cfg.font_family != item.font_family
+                        || (slot.cfg.font_size - item.font_size).abs() > 0.1
+                        || slot.cfg.text_color != item.text_color
+                        || slot.cfg.background_color != item.background_color
+                        || slot.cfg.accent_color != item.accent_color
+                        || (slot.cfg.opacity - item.opacity).abs() > 0.01
+                        || slot.cfg.click_through != item.click_through
+                        || slot.last_pos != (draw_x, draw_y)
+                        || moved_drop;
+                    let needs_draw = slot.last_rendered.as_ref() != Some(&content) || style_changed;
                     if needs_draw {
                         let bg = ColorRgba::from_hex(&item.background_color, item.opacity);
                         let fg = ColorRgba::from_hex(&item.text_color, item.opacity);
                         let accent = ColorRgba::from_hex(&item.accent_color, item.opacity);
                         let fw = w as f32;
                         let fh = h as f32;
-                        let _ = slot.surface.render_and_present(sx, sy, |rt| {
+                        let _ = slot.surface.render_and_present(draw_x, draw_y, |rt| {
                             draw_rounded_panel(
                                 rt,
                                 D2D_RECT_F {
@@ -344,6 +460,7 @@ fn run_overlay_loop(
                             )
                         });
                         slot.last_rendered = Some(content);
+                        slot.last_pos = (draw_x, draw_y);
                         slot.cfg = item.clone();
                     }
                 }
@@ -410,15 +527,50 @@ fn run_overlay_loop(
                 }
 
                 if let Some(slot) = companion_slots.get_mut(&ch.id) {
+                    if ch.click_through != slot.actor.config.click_through {
+                        slot.surface.set_click_through(ch.click_through);
+                    }
                     slot.actor.config = ch.clone();
+                    let interaction = slot.surface.poll_interaction();
+                    if interaction.dragging {
+                        slot.actor.begin_drag();
+                        if let Some((cx, cy)) = interaction.current_pos {
+                            slot.actor.drag_to(cx as f32, cy as f32);
+                        }
+                    } else if let Some((nx, ny)) = interaction.dropped_pos {
+                        let (fx, fy) = if ch.confine_to_work_area {
+                            (
+                                nx.clamp(work_area.0, (work_area.2 - sprite_size).max(work_area.0)),
+                                ny.clamp(work_area.1, (work_area.3 - sprite_size).max(work_area.1)),
+                            )
+                        } else {
+                            (nx, ny)
+                        };
+                        slot.actor.drag_to(fx as f32, fy as f32);
+                        slot.actor.end_drag();
+                        push_overlay_move(
+                            &pending_moves,
+                            &notify_hwnd,
+                            OverlayPositionUpdate::CompanionMoved {
+                                id: ch.id.clone(),
+                                x: fx,
+                                y: fy,
+                            },
+                        );
+                    } else if interaction.clicked {
+                        slot.actor.behavior = CompanionBehavior::Running;
+                        slot.actor.state_timer_secs = 0.0;
+                    }
                     slot.actor
                         .step(dt, cursor, work_area, state.effective_fps_cap);
-                    let _ = slot.surface.rebind_after_resize(
-                        slot.actor.x as i32,
-                        slot.actor.y as i32,
-                        sprite_size,
-                        sprite_size,
-                    );
+                    if !interaction.dragging {
+                        let _ = slot.surface.rebind_after_resize(
+                            slot.actor.x as i32,
+                            slot.actor.y as i32,
+                            sprite_size,
+                            sprite_size,
+                        );
+                    }
 
                     if slot.bitmap.is_none() {
                         if let Some(p) = &slot.sprite_path {
@@ -523,9 +675,122 @@ fn run_overlay_loop(
             particle_sys.clear();
         }
 
+        // Sync & render experimental WorkerW animated wallpaper when opted in & supported.
+        if is_animated_wallpaper_active(&state.config, &state.metrics) {
+            let probe = workerw_probe.get_or_insert_with(|| {
+                let res = probe_workerw_host();
+                if !res.supported {
+                    warn!("WorkerW animated wallpaper unavailable ({}); static fallback remains active.", res.reason);
+                }
+                res
+            });
+            if let (true, Some(ww_hwnd)) = (probe.supported, probe.host_hwnd) {
+                let w = (work_area.2 - work_area.0).max(64);
+                let h = (work_area.3 - work_area.1).max(64);
+                let desired_asset = state
+                    .config
+                    .modules
+                    .wallpaper
+                    .animated_asset_path
+                    .as_deref()
+                    .or(state.config.modules.wallpaper.static_path.as_deref())
+                    .map(PathBuf::from);
+                if wallpaper_slot.is_none() {
+                    if let Ok(mut surface) = LayeredOverlaySurface::create(
+                        &gfx,
+                        &OverlayWindowConfig {
+                            x: 0,
+                            y: 0,
+                            width: w,
+                            height: h,
+                            click_through: true,
+                            topmost: false,
+                        },
+                        "theme68 Animated Wallpaper",
+                    ) {
+                        if surface.attach_to_workerw(ww_hwnd).is_ok() {
+                            let bitmap = desired_asset
+                                .as_deref()
+                                .and_then(|p| tex_cache.get_or_load(p).ok())
+                                .and_then(|img| surface.upload_bitmap(img).ok());
+                            wallpaper_slot = Some(AnimatedWallpaperSlot {
+                                surface,
+                                asset_path: desired_asset,
+                                bitmap,
+                                phase: 0.0,
+                            });
+                        }
+                    }
+                } else if let Some(slot) = wallpaper_slot.as_mut() {
+                    if slot.asset_path != desired_asset {
+                        slot.asset_path = desired_asset;
+                        slot.bitmap = slot
+                            .asset_path
+                            .as_deref()
+                            .and_then(|p| tex_cache.get_or_load(p).ok())
+                            .and_then(|img| slot.surface.upload_bitmap(img).ok());
+                    }
+                }
+                if let Some(slot) = wallpaper_slot.as_mut() {
+                    let _ = slot.surface.rebind_after_resize(0, 0, w, h);
+                    slot.phase = (slot.phase + dt * 0.65) % std::f32::consts::TAU;
+                    let fw = w as f32;
+                    let fh = h as f32;
+                    let drift_x = slot.phase.sin() * 14.0;
+                    let drift_y = (slot.phase * 0.5).cos() * 10.0;
+                    let bmp_ref = slot.bitmap.as_ref();
+                    let _ = slot.surface.render_and_present(0, 0, |rt| {
+                        draw_rounded_panel(
+                            rt,
+                            D2D_RECT_F {
+                                left: 0.0,
+                                top: 0.0,
+                                right: fw,
+                                bottom: fh,
+                            },
+                            0.0,
+                            ColorRgba::new(0.05, 0.08, 0.15, 0.92),
+                            ColorRgba::new(0.0, 0.0, 0.0, 0.0),
+                        )?;
+                        if let Some(bmp) = bmp_ref {
+                            let bmp_sz = unsafe { bmp.GetSize() };
+                            draw_bitmap_frame(
+                                rt,
+                                bmp,
+                                D2D_RECT_F {
+                                    left: -18.0 + drift_x,
+                                    top: -14.0 + drift_y,
+                                    right: fw + 18.0 + drift_x,
+                                    bottom: fh + 14.0 + drift_y,
+                                },
+                                D2D_RECT_F {
+                                    left: 0.0,
+                                    top: 0.0,
+                                    right: bmp_sz.width.max(1.0),
+                                    bottom: bmp_sz.height.max(1.0),
+                                },
+                                0.88,
+                            );
+                        }
+                        draw_particle_circle(
+                            rt,
+                            fw * (0.5 + 0.18 * slot.phase.cos()),
+                            fh * (0.45 + 0.14 * slot.phase.sin()),
+                            (fw.min(fh) * 0.28).max(80.0),
+                            ColorRgba::new(0.22, 0.74, 0.97, 0.09),
+                        )
+                    });
+                }
+            }
+        } else {
+            wallpaper_slot = None;
+            workerw_probe = None;
+        }
+
         renderer_bytes.store(tex_cache.used_bytes() as u64, Ordering::Relaxed);
     }
 
+    drop(wallpaper_slot);
     drop(widget_slots);
     drop(companion_slots);
     drop(effects_surface);
@@ -555,6 +820,9 @@ fn compute_target_fps(state: &OverlayDesiredState) -> u32 {
     }
     if state.config.modules.desktop_effects.enabled {
         fps = fps.max(state.config.modules.desktop_effects.fps_limit);
+    }
+    if is_animated_wallpaper_active(&state.config, &state.metrics) {
+        fps = fps.max(state.config.modules.wallpaper.animated_fps_cap.clamp(5, 60));
     }
     if state.effective_fps_cap > 0 && fps > 0 {
         fps.min(state.effective_fps_cap)

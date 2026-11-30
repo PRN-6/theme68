@@ -21,6 +21,13 @@ export interface CoreApi {
   listThemes(): Promise<ThemeSummary[]>;
   applyTheme(themeId: string): Promise<void>;
   previewTheme(themeId: string): Promise<void>;
+  revertPreview(): Promise<void>;
+  editTheme(
+    themeId: string,
+    name: string,
+    author: string,
+    description: string
+  ): Promise<ThemeSummary>;
   importTheme(archivePath: string): Promise<ThemeSummary>;
   exportTheme(themeId: string, destinationPath: string): Promise<void>;
   createThemeFromCurrent(
@@ -63,6 +70,14 @@ export const tauriCoreClient: CoreApi = {
   listThemes: () => invoke<ThemeSummary[]>("list_themes"),
   applyTheme: (themeId) => invoke<void>("apply_theme", { themeId }),
   previewTheme: (themeId) => invoke<void>("preview_theme", { themeId }),
+  revertPreview: () => invoke<void>("revert_preview"),
+  editTheme: (themeId, name, author, description) =>
+    invoke<ThemeSummary>("edit_theme", {
+      themeId,
+      name,
+      author,
+      description,
+    }),
   importTheme: (archivePath) =>
     invoke<ThemeSummary>("import_theme", { archivePath }),
   exportTheme: (themeId, destinationPath) =>

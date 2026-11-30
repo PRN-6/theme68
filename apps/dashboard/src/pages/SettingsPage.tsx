@@ -102,6 +102,19 @@ export function SettingsPage({
         </label>
 
         <label className="flex cursor-pointer items-center justify-between text-sm">
+          <span>Auto-restore original Windows settings when core exits cleanly</span>
+          <input
+            type="checkbox"
+            checked={config.general.auto_restore_on_exit}
+            disabled={busy}
+            onChange={(e) =>
+              updateGeneral({ auto_restore_on_exit: e.target.checked })
+            }
+            className="h-4 w-4 accent-sky-400"
+          />
+        </label>
+
+        <label className="flex cursor-pointer items-center justify-between text-sm">
           <span>Allow optional Weather widget network lookups</span>
           <input
             type="checkbox"
@@ -111,6 +124,19 @@ export function SettingsPage({
               updateGeneral({ weather_network_opt_in: e.target.checked })
             }
             className="h-4 w-4 accent-sky-400"
+          />
+        </label>
+
+        <label className="block text-xs" style={{ color: "var(--text-secondary)" }}>
+          Weather Location Label
+          <input
+            type="text"
+            value={config.general.weather_location}
+            disabled={busy}
+            placeholder="e.g. Seattle, US"
+            onChange={(e) => updateGeneral({ weather_location: e.target.value })}
+            className="mt-1 w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm text-inherit"
+            style={{ borderColor: "var(--border-subtle)" }}
           />
         </label>
       </section>
@@ -208,6 +234,33 @@ export function SettingsPage({
             />
           </label>
         </div>
+
+        <label className="block max-w-xs text-xs" style={{ color: "var(--text-secondary)" }}>
+          Desktop Icons Visibility
+          <select
+            value={
+              config.modules.appearance.show_desktop_icons === null
+                ? "unchanged"
+                : config.modules.appearance.show_desktop_icons
+                ? "show"
+                : "hide"
+            }
+            onChange={(e) =>
+              updateAppearance({
+                show_desktop_icons:
+                  e.target.value === "unchanged"
+                    ? null
+                    : e.target.value === "show",
+              })
+            }
+            className="mt-1 w-full rounded-lg border bg-transparent px-2.5 py-1.5 text-sm text-inherit"
+            style={{ borderColor: "var(--border-subtle)" }}
+          >
+            <option value="unchanged">Leave unchanged</option>
+            <option value="show">Show Desktop Icons</option>
+            <option value="hide">Hide Desktop Icons</option>
+          </select>
+        </label>
       </section>
 
       {/* OS Compatibility Matrix */}

@@ -4,7 +4,7 @@ use crate::ColorRgba;
 use theme68_common::{Result, Theme68Error};
 use theme68_windows_integration::to_wide_null;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
@@ -23,12 +23,34 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SetWindowPos,
-    UpdateLayeredWindow, HWND_BOTTOM, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, ULW_ALPHA,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    RegisterClassExW, SetParent, SetWindowLongPtrW, SetWindowPos, UpdateLayeredWindow,
+    GWLP_USERDATA, GWL_EXSTYLE, HWND_BOTTOM, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, ULW_ALPHA, WM_CAPTURECHANGED, WM_DESTROY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct OverlayInteraction {
+    pub dragging: bool,
+    pub current_pos: Option<(i32, i32)>,
+    pub dropped_pos: Option<(i32, i32)>,
+    pub clicked: bool,
+}
+
+struct OverlayDragState {
+    click_through: bool,
+    dragging: bool,
+    moved: bool,
+    start_cursor: POINT,
+    orig_pos: (i32, i32),
+    current_pos: (i32, i32),
+    pending_drop: Option<(i32, i32)>,
+    clicked: bool,
+}
 
 #[derive(Debug, Clone)]
 pub struct OverlayWindowConfig {
@@ -95,6 +117,18 @@ impl LayeredOverlaySurface {
                 None,
             )
             .map_err(|e| Theme68Error::Windows(format!("overlay CreateWindowExW failed: {e}")))?;
+
+            let drag_ptr = Box::into_raw(Box::new(OverlayDragState {
+                click_through: cfg.click_through,
+                dragging: false,
+                moved: false,
+                start_cursor: POINT::default(),
+                orig_pos: (cfg.x, cfg.y),
+                current_pos: (cfg.x, cfg.y),
+                pending_drop: None,
+                clicked: false,
+            }));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, drag_ptr as isize);
 
             let mem_dc = CreateCompatibleDC(None);
             if mem_dc.is_invalid() {
@@ -184,6 +218,76 @@ impl LayeredOverlaySurface {
 
     pub fn size(&self) -> (i32, i32) {
         (self.width, self.height)
+    }
+
+    pub fn poll_interaction(&mut self) -> OverlayInteraction {
+        unsafe {
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut OverlayDragState;
+            if ptr.is_null() {
+                return OverlayInteraction::default();
+            }
+            let st = &mut *ptr;
+            let dropped_pos = st.pending_drop.take();
+            let clicked = st.clicked;
+            st.clicked = false;
+            OverlayInteraction {
+                dragging: st.dragging,
+                current_pos: st.dragging.then_some(st.current_pos),
+                dropped_pos,
+                clicked,
+            }
+        }
+    }
+
+    pub fn set_click_through(&mut self, click_through: bool) {
+        unsafe {
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let transparent_flag = WS_EX_TRANSPARENT.0 as isize;
+            let next = if click_through {
+                ex | transparent_flag
+            } else {
+                ex & !transparent_flag
+            };
+            if next != ex {
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, next);
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOZORDER
+                        | SWP_NOACTIVATE
+                        | SWP_FRAMECHANGED,
+                );
+            }
+            let ptr = GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) as *mut OverlayDragState;
+            if !ptr.is_null() {
+                (*ptr).click_through = click_through;
+                if click_through && (*ptr).dragging {
+                    (*ptr).dragging = false;
+                    let _ = ReleaseCapture();
+                }
+            }
+        }
+    }
+
+    pub fn attach_to_workerw(&mut self, workerw_hwnd: isize) -> Result<()> {
+        if workerw_hwnd == 0 {
+            return Err(Theme68Error::Unsupported("Invalid WorkerW HWND".into()));
+        }
+        self.set_click_through(true);
+        unsafe {
+            SetParent(
+                self.hwnd,
+                Some(HWND(workerw_hwnd as *mut core::ffi::c_void)),
+            )
+            .map_err(|e| Theme68Error::Windows(format!("SetParent to WorkerW failed: {e}")))?;
+        }
+        Ok(())
     }
 
     /// Begins a Direct2D frame cleared to transparent `[0, 0, 0, 0]`, invokes `draw_fn`,
@@ -463,10 +567,80 @@ pub fn draw_particle_circle(
 unsafe extern "system" fn overlay_wndproc(
     hwnd: HWND,
     msg: u32,
-    wparam: windows::Win32::Foundation::WPARAM,
-    lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::Win32::Foundation::LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_LBUTTONDOWN => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayDragState;
+            if !ptr.is_null() && !(*ptr).click_through {
+                let st = &mut *ptr;
+                let mut cursor = POINT::default();
+                let mut rect = RECT::default();
+                if GetCursorPos(&mut cursor).is_ok() && GetWindowRect(hwnd, &mut rect).is_ok() {
+                    st.dragging = true;
+                    st.moved = false;
+                    st.start_cursor = cursor;
+                    st.orig_pos = (rect.left, rect.top);
+                    st.current_pos = (rect.left, rect.top);
+                    SetCapture(hwnd);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayDragState;
+            if !ptr.is_null() && (*ptr).dragging {
+                let st = &mut *ptr;
+                let mut cursor = POINT::default();
+                if GetCursorPos(&mut cursor).is_ok() {
+                    let dx = cursor.x - st.start_cursor.x;
+                    let dy = cursor.y - st.start_cursor.y;
+                    if dx.abs() > 3 || dy.abs() > 3 {
+                        st.moved = true;
+                    }
+                    let nx = st.orig_pos.0 + dx;
+                    let ny = st.orig_pos.1 + dy;
+                    st.current_pos = (nx, ny);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        nx,
+                        ny,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayDragState;
+            if !ptr.is_null() && (*ptr).dragging {
+                let st = &mut *ptr;
+                st.dragging = false;
+                if msg == WM_LBUTTONUP {
+                    let _ = ReleaseCapture();
+                }
+                if st.moved {
+                    st.pending_drop = Some(st.current_pos);
+                } else if msg == WM_LBUTTONUP {
+                    st.clicked = true;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut OverlayDragState;
+            if !ptr.is_null() {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Box::from_raw(ptr));
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 #[cfg(test)]

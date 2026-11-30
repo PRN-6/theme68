@@ -1,13 +1,16 @@
 import { useState } from "react";
-import { Check, Copy, Download, Eye, Plus, Trash2, Upload } from "lucide-react";
+import { Check, Copy, Download, Eye, Pencil, Plus, RotateCcw, Trash2, Upload } from "lucide-react";
 import type { ThemeSummary } from "../types/theme68";
 
 interface ThemeLibraryPageProps {
   themes: ThemeSummary[];
   activeThemeId: string | null;
+  previewingThemeId: string | null;
   busy: boolean;
   onApply: (themeId: string) => void;
   onPreview: (themeId: string) => void;
+  onRevertPreview: () => void;
+  onEdit: (themeId: string, name: string, author: string, desc: string) => void;
   onImport: (archivePath: string) => void;
   onExport: (themeId: string, destinationPath: string) => void;
   onCreate: (id: string, name: string, author: string, desc: string) => void;
@@ -18,9 +21,12 @@ interface ThemeLibraryPageProps {
 export function ThemeLibraryPage({
   themes,
   activeThemeId,
+  previewingThemeId,
   busy,
   onApply,
   onPreview,
+  onRevertPreview,
+  onEdit,
   onImport,
   onExport,
   onCreate,
@@ -33,6 +39,14 @@ export function ThemeLibraryPage({
   const [newAuthor, setNewAuthor] = useState("local");
   const [newDesc, setNewDesc] = useState("");
   const [exportTarget, setExportTarget] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editAuthor, setEditAuthor] = useState("");
+  const [editDesc, setEditDesc] = useState("");
+
+  const previewingTheme = previewingThemeId
+    ? themes.find((t) => t.id === previewingThemeId)
+    : null;
 
   return (
     <div className="space-y-5">
@@ -42,6 +56,40 @@ export function ThemeLibraryPage({
           Portable `.theme68` declarative packs with SHA-256 verified assets and atomic rollback.
         </p>
       </div>
+
+      {previewingThemeId && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/50 bg-sky-500/10 px-4 py-3 text-sm"
+        >
+          <div>
+            <strong>Previewing:</strong>{" "}
+            <span>{previewingTheme?.name ?? previewingThemeId}</span>{" "}
+            <span className="text-xs" style={{ color: "var(--text-secondary)" }}>
+              — unsaved temporary preview; revert cleanly or apply permanently.
+            </span>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onApply(previewingThemeId)}
+              className="rounded-lg bg-sky-500 px-3 py-1 text-xs font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+            >
+              Apply Previewed Theme
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onRevertPreview}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/50 px-3 py-1 text-xs font-medium text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Revert Preview
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Create & Import Controls */}
       <div className="grid gap-4 lg:grid-cols-2">
@@ -252,18 +300,91 @@ export function ThemeLibraryPage({
                     Export
                   </button>
                   {!t.built_in && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => onDelete(t.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium text-rose-400 hover:bg-rose-500/10 disabled:opacity-50"
-                      style={{ borderColor: "var(--border-subtle)" }}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Delete
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setEditingId(t.id);
+                          setEditName(t.name);
+                          setEditAuthor(t.author);
+                          setEditDesc(t.description);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium hover:bg-sky-500/10 disabled:opacity-50"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onDelete(t.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium text-rose-400 hover:bg-rose-500/10 disabled:opacity-50"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
+                      </button>
+                    </>
                   )}
                 </div>
+
+                {editingId === t.id && (
+                  <div
+                    className="mt-3 space-y-2 rounded-lg border p-3 text-xs"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <input
+                      type="text"
+                      aria-label="Edit theme name"
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                      placeholder="Theme Name"
+                      className="w-full rounded border bg-transparent px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    />
+                    <input
+                      type="text"
+                      aria-label="Edit theme author"
+                      value={editAuthor}
+                      onChange={(e) => setEditAuthor(e.target.value)}
+                      placeholder="Author"
+                      className="w-full rounded border bg-transparent px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    />
+                    <input
+                      type="text"
+                      aria-label="Edit theme description"
+                      value={editDesc}
+                      onChange={(e) => setEditDesc(e.target.value)}
+                      placeholder="Description"
+                      className="w-full rounded border bg-transparent px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
+                      style={{ borderColor: "var(--border-subtle)" }}
+                    />
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        disabled={busy || !editName.trim() || !editAuthor.trim()}
+                        onClick={() => {
+                          onEdit(t.id, editName.trim(), editAuthor.trim(), editDesc.trim());
+                          setEditingId(null);
+                        }}
+                        className="rounded bg-sky-500 px-2.5 py-1 font-medium text-slate-950 hover:bg-sky-400 disabled:opacity-50"
+                      >
+                        Save Theme Metadata
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingId(null)}
+                        className="rounded border px-2.5 py-1"
+                        style={{ borderColor: "var(--border-subtle)" }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}

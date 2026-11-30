@@ -14,7 +14,9 @@ use windows::Win32::System::Performance::{
     PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
 };
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::ProcessStatus::{
+    EmptyWorkingSet, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -125,6 +127,14 @@ impl SystemMetricsCollector {
             self.gpu_name = query_primary_gpu_name();
             self.gpu_probe = PdhGpuProbe::try_new();
         }
+    }
+
+    /// Drops heavy DXGI/PDH telemetry handles and trims clean working-set pages when idle.
+    pub fn release_heavy_probes(&mut self) {
+        self.gpu_probe = None;
+        self.gpu_probed = false;
+        self.gpu_name = None;
+        trim_current_process_working_set();
     }
 
     /// Cheap power + CPU + RAM probe suitable for low-frequency tray background checks.
@@ -352,6 +362,13 @@ fn read_storage_volumes() -> Vec<StorageVolumeInfo> {
 
 pub fn read_current_process_working_set() -> u64 {
     unsafe { read_working_set_for_handle(GetCurrentProcess()) }
+}
+
+/// Asks Windows to trim unreferenced clean working-set pages from the current process.
+pub fn trim_current_process_working_set() {
+    unsafe {
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
 }
 
 pub fn read_process_working_set(pid: u32) -> Option<u64> {

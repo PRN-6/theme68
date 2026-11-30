@@ -166,6 +166,12 @@ test("navigates dashboard sections, verifies live metrics, and tests settings pe
 
   await page.getByRole("button", { name: "Theme Library" }).click();
   await expect(page.getByText("Nord Midnight")).toBeVisible();
+  await page.getByRole("button", { name: "Preview" }).click();
+  await expect(page.getByRole("status")).toContainText("Previewing:");
+  await page.getByRole("button", { name: /Revert Preview/i }).click();
+
+  await page.getByRole("button", { name: "Cursors" }).click();
+  await expect(page.getByText("Cursor State Preview Pad")).toBeVisible();
 
   await page.getByRole("button", { name: "Performance" }).click();
   await page.getByRole("button", { name: "eco", exact: true }).click();
@@ -173,4 +179,5 @@ test("navigates dashboard sections, verifies live metrics, and tests settings pe
 
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByText("Windows 11 (Build 26300)")).toBeVisible();
+  await expect(page.getByLabel("Weather Location Label")).toBeVisible();
 });

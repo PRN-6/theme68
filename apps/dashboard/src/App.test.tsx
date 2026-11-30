@@ -207,6 +207,20 @@ function createFakeApi(): CoreApi {
     listThemes: vi.fn().mockResolvedValue([]),
     applyTheme: vi.fn().mockResolvedValue(undefined),
     previewTheme: vi.fn().mockResolvedValue(undefined),
+    revertPreview: vi.fn().mockResolvedValue(undefined),
+    editTheme: vi.fn().mockResolvedValue({
+      id: "custom-one",
+      name: "Renamed",
+      author: "tester",
+      description: "updated",
+      version: "1.0.0",
+      schema_version: 1,
+      preview_image_path: null,
+      enabled_modules: [],
+      performance_profile: "balanced",
+      is_active: false,
+      built_in: false,
+    }),
     importTheme: vi.fn(),
     exportTheme: vi.fn().mockResolvedValue(undefined),
     createThemeFromCurrent: vi.fn(),
@@ -313,5 +327,61 @@ describe("theme68 Dashboard", () => {
 
     fireEvent.click(screen.getByLabelText(/Toggle dashboard color theme/i));
     expect(document.documentElement.dataset.theme).toBe("light");
+  });
+
+  it("supports non-destructive theme preview revert, user theme editing, and full module controls", async () => {
+    const api = createFakeApi();
+    vi.mocked(api.getSnapshot).mockImplementation(async () => ({
+      ...createTestSnapshot(await api.getConfig()),
+      themes: [
+        {
+          id: "custom-one",
+          name: "Custom One",
+          author: "tester",
+          description: "Initial",
+          version: "1.0.0",
+          schema_version: 1,
+          preview_image_path: null,
+          enabled_modules: ["wallpaper"],
+          performance_profile: "balanced",
+          is_active: false,
+          built_in: false,
+        },
+      ],
+    }));
+
+    render(<App api={api} pollIntervalMs={60_000} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Theme Library" })).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole("button", { name: "Theme Library" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(api.previewTheme).toHaveBeenCalledWith("custom-one"));
+    expect(screen.getByRole("status")).toHaveTextContent("Previewing:");
+
+    fireEvent.click(screen.getByRole("button", { name: /Revert Preview/i }));
+    await waitFor(() => expect(api.revertPreview).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Edit theme name"), { target: { value: "Renamed" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Theme Metadata/i }));
+    await waitFor(() =>
+      expect(api.editTheme).toHaveBeenCalledWith("custom-one", "Renamed", "tester", "Initial")
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Widgets" }));
+    fireEvent.click(screen.getByRole("button", { name: /clock/i }));
+    await waitFor(() => expect(api.updateConfig).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Cursors" }));
+    fireEvent.click(screen.getByLabelText(/Enable cursor trail overlay/i));
+    await waitFor(() =>
+      expect(api.updateConfig).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          modules: expect.objectContaining({
+            cursor: expect.objectContaining({ cursor_trail_effect: true }),
+          }),
+        })
+      )
+    );
   });
 });

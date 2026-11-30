@@ -181,6 +181,34 @@ fn preview_theme(state: State<'_, DashboardState>, theme_id: String) -> Result<(
 }
 
 #[tauri::command]
+fn revert_preview(state: State<'_, DashboardState>) -> Result<(), String> {
+    send_core_command(&state, IpcCommand::RevertPreview)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn edit_theme(
+    state: State<'_, DashboardState>,
+    theme_id: String,
+    name: String,
+    author: String,
+    description: String,
+) -> Result<ThemeSummary, String> {
+    match send_core_command(
+        &state,
+        IpcCommand::EditTheme {
+            theme_id,
+            name,
+            author,
+            description,
+        },
+    )? {
+        IpcPayload::ThemeSummary { theme } => Ok(theme),
+        other => Err(format!("unexpected IPC payload: {other:?}")),
+    }
+}
+
+#[tauri::command]
 fn import_theme(
     state: State<'_, DashboardState>,
     archive_path: String,
@@ -338,6 +366,8 @@ fn main() {
             list_themes,
             apply_theme,
             preview_theme,
+            revert_preview,
+            edit_theme,
             import_theme,
             export_theme,
             create_theme_from_current,
