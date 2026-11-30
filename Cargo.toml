@@ -12,6 +12,7 @@ members = [
   "crates/tray",
   "crates/theme-engine",
   "crates/renderer",
+  "crates/performance",
   "modules/wallpaper",
   "modules/appearance",
   "modules/taskbar",
@@ -54,6 +55,7 @@ theme68-ipc = { path = "crates/ipc" }
 theme68-tray = { path = "crates/tray" }
 theme68-theme-engine = { path = "crates/theme-engine" }
 theme68-renderer = { path = "crates/renderer" }
+theme68-performance = { path = "crates/performance" }
 theme68-mod-wallpaper = { path = "modules/wallpaper" }
 theme68-mod-appearance = { path = "modules/appearance" }
 theme68-mod-taskbar = { path = "modules/taskbar" }

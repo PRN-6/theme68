@@ -57,6 +57,16 @@ Last Updated: 2026-11-30
   - `modules/desktop-effects`: Pre-allocated zero-allocation particle pool (`MouseParticles`, `CursorTrails`, `AmbientDust`, `SeasonalSnow`, `SeasonalSakura`) with quality scaling and battery pause.
 - **`apps/core/src/overlay_host.rs`**: Lazy overlay thread created only when visual modules are active and completely torn down (releasing D2D/D3D11/WIC resources) when disabled or paused.
 
+## Phase 4 — Intelligent Performance Manager & Resource Optimization (Completed)
+
+### Implemented
+- **`crates/performance`**:
+  - `PerformanceManager` evaluating `Eco`, `Balanced`, `Ultra`, and `Gaming` profiles against live `EnvironmentSignals` (fullscreen foreground app, battery saver, AC vs battery power, display off, session lock, desktop visibility, CPU/RAM pressure).
+  - Hysteresis on CPU/RAM pressure (`-10%` CPU / `-6%` RAM exit band) and configurable debouncing (`debounce_ms`) to prevent rapid mode flapping.
+- **Optimization & Real Profiling (`scripts/measure_performance.ps1`)**:
+  - Deferred DXGI and PDH GPU probe loading until full telemetry (`GetSnapshot` / `GetMetrics`) is requested, and added `sample_lightweight()` for background checks.
+  - Measured release `theme68-core.exe` on Windows 11 (12 logical CPUs): **11.85 MB Working Set** (**1.96 MB Private Bytes**), **0% idle CPU**, and **11.98 MB** after `theme68-ui.exe` closes and releases WebView2.
+
 ### Remaining Phases
 - **Phase 1B**: Separate Tauri 2 + React + TypeScript + Tailwind CSS dashboard (`theme68-ui.exe`) with clean termination on close while core continues running.
 - **Phase 2**: `.theme68` archive theme engine, transactional Windows restoration journal, static/slideshow/light-dark wallpapers, appearance, cursors, sounds, and taskbar modules.

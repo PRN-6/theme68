@@ -1,0 +1,11 @@
+[package]
+name = "theme68-performance"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+theme68-common.workspace = true
+theme68-configuration.workspace = true
+tracing.workspace = true

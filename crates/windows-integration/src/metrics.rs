@@ -102,26 +102,46 @@ impl Drop for PdhGpuProbe {
 pub struct SystemMetricsCollector {
     prev_cpu: Option<CpuSample>,
     prev_net: Option<NetSample>,
+    gpu_probed: bool,
     gpu_name: Option<String>,
     gpu_probe: Option<PdhGpuProbe>,
 }
 
 impl SystemMetricsCollector {
+    /// Creates a lightweight collector without loading DXGI or PDH DLLs until full telemetry is requested.
     pub fn new() -> Self {
         Self {
             prev_cpu: read_cpu_sample(),
-            prev_net: read_net_sample(),
-            gpu_name: query_primary_gpu_name(),
-            gpu_probe: PdhGpuProbe::try_new(),
+            prev_net: None,
+            gpu_probed: false,
+            gpu_name: None,
+            gpu_probe: None,
         }
     }
 
-    /// Collects real system and process metrics without blocking or fabricating unavailable sensors.
+    fn ensure_gpu_probes(&mut self) {
+        if !self.gpu_probed {
+            self.gpu_probed = true;
+            self.gpu_name = query_primary_gpu_name();
+            self.gpu_probe = PdhGpuProbe::try_new();
+        }
+    }
+
+    /// Cheap power + CPU + RAM probe suitable for low-frequency tray background checks.
+    pub fn sample_lightweight(&mut self) -> (f32, f32, Option<bool>, bool) {
+        let cpu = self.sample_cpu_percent();
+        let (_used, _total, ram_pct) = read_memory_status();
+        let (_batt, on_ac, saver) = read_power_status();
+        (cpu, ram_pct, on_ac, saver)
+    }
+
+    /// Collects full real system and process metrics (lazily initializing DXGI/PDH on first request).
     pub fn sample(
         &mut self,
         dashboard_pid: Option<u32>,
         renderer_working_set_bytes: u64,
     ) -> SystemMetrics {
+        self.ensure_gpu_probes();
         let cpu_usage_percent = self.sample_cpu_percent();
         let (ram_used_bytes, ram_total_bytes, ram_usage_percent) = read_memory_status();
         let (battery_percent, on_ac_power, battery_saver) = read_power_status();

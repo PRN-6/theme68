@@ -17,6 +17,7 @@ use theme68_mod_taskbar::TaskbarModule;
 use theme68_mod_wallpaper::WallpaperModule;
 use theme68_mod_widgets::WidgetsModule;
 use theme68_module_api::{set_module_enabled_in_config, ModuleContext, ModuleRegistry};
+use theme68_performance::{EnvironmentSignals, PerformanceManager};
 use theme68_theme_engine::{
     LiveWindowsBackend, ThemeLibrary, WindowsChangeJournal, WindowsSettingsBackend,
 };
@@ -40,6 +41,8 @@ pub struct CoreRuntime {
     pub metrics_collector: SystemMetricsCollector,
     pub capabilities: CapabilitySupport,
     pub module_registry: ModuleRegistry,
+    pub performance_manager: PerformanceManager,
+    pub last_power_state: EffectivePowerState,
     pub theme_library: ThemeLibrary,
     pub windows_backend: Arc<dyn WindowsSettingsBackend>,
     pub journal: Arc<Mutex<WindowsChangeJournal>>,
@@ -68,8 +71,8 @@ impl CoreRuntime {
         }
 
         let mut metrics_collector = SystemMetricsCollector::new();
-        let initial_metrics = metrics_collector.sample(None, 0);
-        let capabilities = detect_capabilities(initial_metrics.gpu_name.is_some());
+        let (_cpu, _ram, _ac, _saver) = metrics_collector.sample_lightweight();
+        let capabilities = detect_capabilities(true);
         let previous_non_gaming_profile = match outcome.config.performance.profile {
             PerformanceProfile::Gaming => PerformanceProfile::Balanced,
             other => other,
@@ -91,11 +94,20 @@ impl CoreRuntime {
         );
 
         let default_companion_sprite = find_default_companion_sprite(&paths.exe_dir);
+        let mut performance_manager = PerformanceManager::new();
+        let last_power_state = performance_manager.evaluate(
+            &outcome.config.performance,
+            EnvironmentSignals {
+                desktop_visible: true,
+                ..Default::default()
+            },
+            Instant::now(),
+        );
         let overlay_host = OverlayHostManager::new(OverlayDesiredState {
             config: outcome.config.clone(),
-            metrics: initial_metrics.clone(),
-            paused: false,
-            effective_fps_cap: outcome.config.performance.balanced_fps_cap,
+            metrics: theme68_common::SystemMetrics::default(),
+            paused: last_power_state.animations_paused,
+            effective_fps_cap: last_power_state.effective_fps_cap,
             default_companion_sprite: default_companion_sprite.clone(),
         });
 
@@ -106,11 +118,13 @@ impl CoreRuntime {
             metrics_collector,
             capabilities,
             module_registry,
+            performance_manager,
+            last_power_state,
             theme_library,
             windows_backend,
             journal,
             overlay_host,
-            last_metrics: initial_metrics,
+            last_metrics: theme68_common::SystemMetrics::default(),
             default_companion_sprite,
             animations_paused: false,
             user_paused: false,
@@ -156,44 +170,14 @@ impl CoreRuntime {
     }
 
     pub fn evaluate_power_state_only(&self) -> EffectivePowerState {
-        let mut effective_profile = self.config.performance.profile;
-        let mut pause_reason = None;
-
+        let mut s = self.last_power_state.clone();
+        s.configured_profile = self.config.performance.profile;
         if self.user_paused {
-            pause_reason = Some(PauseReason::UserRequested);
-        } else if self.session_locked && self.config.performance.pause_on_session_lock {
-            pause_reason = Some(PauseReason::SessionLocked);
-        } else if self.display_off {
-            pause_reason = Some(PauseReason::DisplayOff);
-        } else if self.fullscreen_detected && self.config.performance.pause_on_fullscreen {
-            pause_reason = Some(PauseReason::FullscreenApp);
-            if self.config.performance.auto_gaming_mode {
-                effective_profile = PerformanceProfile::Gaming;
-            }
-        } else if effective_profile == PerformanceProfile::Gaming {
-            pause_reason = Some(PauseReason::GamingMode);
+            s.animations_paused = true;
+            s.pause_reason = Some(PauseReason::UserRequested);
+            s.effective_fps_cap = 0;
         }
-
-        let effective_fps_cap = match effective_profile {
-            PerformanceProfile::Eco => self.config.performance.eco_fps_cap,
-            PerformanceProfile::Balanced => self.config.performance.balanced_fps_cap,
-            PerformanceProfile::Ultra => self.config.performance.ultra_fps_cap,
-            PerformanceProfile::Gaming => 0,
-        };
-
-        EffectivePowerState {
-            configured_profile: self.config.performance.profile,
-            effective_profile,
-            animations_paused: pause_reason.is_some() || self.animations_paused,
-            pause_reason,
-            fullscreen_app_detected: self.fullscreen_detected,
-            session_locked: self.session_locked,
-            display_off: self.display_off,
-            desktop_visible: !self.fullscreen_detected && !self.session_locked && !self.display_off,
-            cpu_pressure: false,
-            ram_pressure: false,
-            effective_fps_cap,
-        }
+        s
     }
 
     pub fn refresh_environment_and_metrics(&mut self) {
@@ -206,7 +190,22 @@ impl CoreRuntime {
 
         let prev_paused = self.animations_paused;
         self.fullscreen_detected = is_foreground_fullscreen();
-        let power = self.evaluate_power_state_only();
+        let (cpu_pct, ram_pct, on_ac, battery_saver) = self.metrics_collector.sample_lightweight();
+        let signals = EnvironmentSignals {
+            user_paused: self.user_paused,
+            fullscreen_app: self.fullscreen_detected,
+            battery_saver,
+            on_ac_power: on_ac,
+            display_off: self.display_off,
+            session_locked: self.session_locked,
+            desktop_visible: !self.fullscreen_detected && !self.session_locked && !self.display_off,
+            cpu_usage_percent: cpu_pct,
+            ram_usage_percent: ram_pct,
+        };
+        let power =
+            self.performance_manager
+                .evaluate(&self.config.performance, signals, Instant::now());
+        self.last_power_state = power.clone();
         self.animations_paused = power.animations_paused;
 
         if self.animations_paused && !prev_paused {
@@ -216,10 +215,13 @@ impl CoreRuntime {
             let ctx = self.module_context();
             self.module_registry.resume_all(&ctx, &self.config);
         }
-        let renderer_bytes = self.overlay_host.cached_bytes();
-        self.last_metrics = self
-            .metrics_collector
-            .sample(self.dashboard_pid, renderer_bytes);
+
+        if crate::overlay_host::needs_overlay_host(&self.config) && !self.animations_paused {
+            let renderer_bytes = self.overlay_host.cached_bytes();
+            self.last_metrics = self
+                .metrics_collector
+                .sample(self.dashboard_pid, renderer_bytes);
+        }
         self.sync_overlay_host();
     }
 
@@ -234,24 +236,23 @@ impl CoreRuntime {
             .metrics_collector
             .sample(self.dashboard_pid, renderer_bytes);
         self.last_metrics = metrics.clone();
-        let mut power_state = self.evaluate_power_state_only();
-        power_state.cpu_pressure =
-            metrics.cpu_usage_percent >= self.config.performance.cpu_pressure_threshold;
-        power_state.ram_pressure =
-            metrics.ram_usage_percent >= self.config.performance.ram_pressure_threshold;
-        if metrics.battery_saver
-            && self.config.performance.pause_on_battery_saver
-            && power_state.pause_reason.is_none()
-        {
-            power_state.animations_paused = true;
-            power_state.pause_reason = Some(PauseReason::BatterySaver);
-        } else if metrics.on_ac_power == Some(false)
-            && self.config.performance.auto_eco_on_battery
-            && power_state.effective_profile == PerformanceProfile::Ultra
-        {
-            power_state.effective_profile = PerformanceProfile::Eco;
-            power_state.effective_fps_cap = self.config.performance.eco_fps_cap;
-        }
+        self.capabilities.gpu_metrics_supported = metrics.gpu_name.is_some();
+
+        let signals = EnvironmentSignals {
+            user_paused: self.user_paused,
+            fullscreen_app: self.fullscreen_detected,
+            battery_saver: metrics.battery_saver,
+            on_ac_power: metrics.on_ac_power,
+            display_off: self.display_off,
+            session_locked: self.session_locked,
+            desktop_visible: !self.fullscreen_detected && !self.session_locked && !self.display_off,
+            cpu_usage_percent: metrics.cpu_usage_percent,
+            ram_usage_percent: metrics.ram_usage_percent,
+        };
+        let power_state =
+            self.performance_manager
+                .evaluate(&self.config.performance, signals, Instant::now());
+        self.last_power_state = power_state.clone();
 
         let startup_enabled =
             is_startup_enabled().unwrap_or(self.config.general.start_with_windows);

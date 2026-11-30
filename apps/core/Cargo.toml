@@ -22,6 +22,7 @@ theme68-mod-taskbar.workspace = true
 theme68-mod-wallpaper.workspace = true
 theme68-mod-widgets.workspace = true
 theme68-module-api.workspace = true
+theme68-performance.workspace = true
 theme68-renderer.workspace = true
 theme68-security.workspace = true
 theme68-theme-engine.workspace = true

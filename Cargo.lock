@@ -3333,6 +3333,7 @@ dependencies = [
  "theme68-mod-wallpaper",
  "theme68-mod-widgets",
  "theme68-module-api",
+ "theme68-performance",
  "theme68-renderer",
  "theme68-security",
  "theme68-theme-engine",
@@ -3464,6 +3465,15 @@ dependencies = [
 
 [[package]]
 name = "theme68-module-api"
+version = "0.1.0"
+dependencies = [
+ "theme68-common",
+ "theme68-configuration",
+ "tracing",
+]
+
+[[package]]
+name = "theme68-performance"
 version = "0.1.0"
 dependencies = [
  "theme68-common",
